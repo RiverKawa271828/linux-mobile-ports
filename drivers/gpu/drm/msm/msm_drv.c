@@ -74,6 +74,10 @@ MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with T
 #define transparent_hugepage false
 #endif
 
+bool msm_dsc_stock_content;
+MODULE_PARM_DESC(dsc_stock_content, "Pin DSC session content to stock values for the sleep-wake mosaic A/B (first_line_bpg_offset 13, initial_lines 3, DSC_CFG bit17 video-only)");
+module_param(msm_dsc_stock_content, bool, 0644);
+
 DECLARE_FAULT_ATTR(fail_gem_alloc);
 DECLARE_FAULT_ATTR(fail_gem_iova);
 
