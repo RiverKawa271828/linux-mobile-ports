@@ -1617,10 +1617,11 @@ fn get_frozen_status(data: UserSlice) -> Result {
     info.sync_recv = 0;
     info.async_recv = 0;
     let mut found = false;
+    let pid = info.pid as Pid;
 
     for ctx in crate::context::get_all_contexts()? {
         ctx.for_each_proc(|proc| {
-            if proc.task.pid() == info.pid as Pid {
+            if pid > 0 && proc.pid_in_current_ns() == pid {
                 found = true;
                 let inner = proc.inner.lock();
                 let txns_pending = inner.txns_pending_locked();
@@ -1646,10 +1647,13 @@ fn ioctl_freeze(reader: &mut UserSliceReader) -> Result {
     // hwbinder.
     let mut procs = KVec::with_capacity(3, GFP_KERNEL)?;
 
+    let pid = info.pid as Pid;
     let ctxs = crate::context::get_all_contexts()?;
     for ctx in ctxs {
-        for proc in ctx.get_procs_with_pid(info.pid as i32)? {
-            procs.push(proc, GFP_KERNEL)?;
+        for proc in ctx.get_all_procs()? {
+            if pid > 0 && proc.pid_in_current_ns() == pid {
+                procs.push(proc, GFP_KERNEL)?;
+            }
         }
     }
 
