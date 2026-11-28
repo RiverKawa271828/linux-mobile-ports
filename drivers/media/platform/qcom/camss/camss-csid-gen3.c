@@ -66,6 +66,7 @@
 #define		CSI2_RX_CFG0_VC_MODE		3
 #define		CSI2_RX_CFG0_DL0_INPUT_SEL	4
 #define		CSI2_RX_CFG0_PHY_NUM_SEL	20
+#define		CSI2_RX_CFG0_PHY_TYPE_SEL	24
 #define		CSI2_RX_CFG0_TPG_MUX_EN		BIT(27)
 #define CSID_CSI2_RX_CAPTURE_CTRL	0x208
 #define		CSI2_RX_CAPTURE_CTRL_LONG_PKT_EN	BIT(0)
@@ -76,6 +77,7 @@
 #define CSID_CSI2_RX_CFG1		0x204
 #define		CSI2_RX_CFG1_ECC_CORRECTION_EN	BIT(0)
 #define		CSI2_RX_CFG1_VC_MODE		BIT(2)
+#define		CSI2_RX_CFG1_MISR_ENABLE	BIT(6)
 
 #define CSID_RDI_CFG0(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
 					(0x300 + 0x100 * (rdi)) :\
@@ -116,10 +118,20 @@ static void __csid_configure_rx(struct csid_device *csid,
 {
 	int val;
 	struct camss *camss;
+	/* C-PHY trio (data-lanes <0 1 2>, no clock lane). The stock CSID
+	 * (cam_ife_csid_hw_ver2 enable_csi2) programs three places by lane
+	 * type: PHY_TYPE in rx_cfg0, MISR_EN in rx_cfg1 and CPHY_PKT_EN in
+	 * the capture control. Mainline only ever ran D-PHY here: the PHY
+	 * type field exists in every CSID generation's defines but is never
+	 * written, so a C-PHY link reached a D-PHY protocol decoder and no
+	 * packet was ever recognised. */
+	bool cphy = phy->lane_cnt == 3;
 
 	camss = csid->camss;
 	val = (phy->lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
 	val |= phy->lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
+	if (cphy)
+		val |= BIT(CSI2_RX_CFG0_PHY_TYPE_SEL);
 
 	if (camss->tpg && csid->tpg_linked &&
 	    camss->tpg[phy->csiphy_id].testgen.mode != TPG_PAYLOAD_MODE_DISABLED) {
@@ -133,6 +145,8 @@ static void __csid_configure_rx(struct csid_device *csid,
 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
 
 	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+	if (cphy)
+		val |= CSI2_RX_CFG1_MISR_ENABLE;
 	if (vc > 3)
 		val |= CSI2_RX_CFG1_VC_MODE;
 
@@ -156,7 +170,7 @@ static void __csid_configure_rx(struct csid_device *csid,
 		u32 cap = CSI2_RX_CAPTURE_CTRL_LONG_PKT_EN |
 			  (fmt->data_type << 4) | (vc << 10);
 
-		if (phy->lane_cnt == 3)	/* C-PHY trio */
+		if (cphy)
 			cap |= CSI2_RX_CAPTURE_CTRL_CPHY_PKT_EN |
 			       (fmt->data_type << 20) | (vc << 26);
 

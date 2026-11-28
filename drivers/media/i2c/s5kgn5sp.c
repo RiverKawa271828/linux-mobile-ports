@@ -2686,7 +2686,7 @@ static int s5kgn5sp_power_on(struct device *dev)
 	ret = clk_prepare_enable(s5kgn5sp->mclk);
 	if (ret) {
 		dev_err(s5kgn5sp->dev, "mclk enable failed: %d\n", ret);
-		goto disable_vdda;
+		goto disable_vdda2;
 	}
 
 	gpiod_set_value_cansleep(s5kgn5sp->reset_gpio, 0);
@@ -2694,12 +2694,15 @@ static int s5kgn5sp_power_on(struct device *dev)
 
 	return 0;
 
-disable_vddio:
-	regulator_disable(s5kgn5sp->vddio);
-disable_vddd:
-	regulator_disable(s5kgn5sp->vddd);
+disable_vdda2:
+	if (s5kgn5sp->vdda2)
+		regulator_disable(s5kgn5sp->vdda2);
 disable_vdda:
 	regulator_disable(s5kgn5sp->vdda);
+disable_vddd:
+	regulator_disable(s5kgn5sp->vddd);
+disable_vddio:
+	regulator_disable(s5kgn5sp->vddio);
 
 	return ret;
 }
@@ -2713,9 +2716,11 @@ static int s5kgn5sp_power_off(struct device *dev)
 
 	clk_disable_unprepare(s5kgn5sp->mclk);
 
-	regulator_disable(s5kgn5sp->vddio);
-	regulator_disable(s5kgn5sp->vddd);
+	if (s5kgn5sp->vdda2)
+		regulator_disable(s5kgn5sp->vdda2);
 	regulator_disable(s5kgn5sp->vdda);
+	regulator_disable(s5kgn5sp->vddd);
+	regulator_disable(s5kgn5sp->vddio);
 
 	return 0;
 }
