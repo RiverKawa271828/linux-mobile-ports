@@ -19,9 +19,13 @@
  *    stock FDT (gpios <tlmm 104>/<tlmm 120>, cci-master 1, csiphy-sd-index 4).
  *  - Modes (sensormodule bin resolutionData <-> regSetting groups, one PLL
  *    block shared by all three):
- *      g0 = 6528x4896  FLL 5128 / LLP 20592  (15 fps)
- *      g1 = 3264x2448  FLL 2932 / LLP 18000  (30 fps)
- *      g2 = 3264x2448  FLL 2932 / LLP 9040   (60 fps)
+ *      g0 = 6528x4896  FLL 5128 / LLP 20592  (15 fps; quad-bayer/remosaic,
+ *                                              NOT exposed to V4L2 - the simple
+ *                                              ISP cannot debayer it; libcamera
+ *                                              picked it and rendered the red
+ *                                              packet green, 2026-11-29)
+ *      g1 = 3264x2448  FLL 2932 / LLP 18000  (30 fps; binned RGGB, main)
+ *      g2 = 3264x2448  FLL 2932 / LLP 9040   (60 fps; binned RGGB)
  *    fps truth = the bin's own per-mode rate doubles (15.05/30.05/60.03),
  *    which back-solve to pix ~1590.9MHz at <=0.3% spread.
  *    MIPI lane rate: the old "pix/2 = 1590.9 -> link-freq 795.43" derivation
@@ -54,6 +58,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/units.h>
 #include <media/v4l2-cci.h>
@@ -1435,7 +1440,7 @@ static const struct cci_reg_sequence s5kgd2_patch_seq[] = {
 };
 
 /* g0: full-res 6528x4896 (FLL 5128 / LLP 20592, 15fps) */
-static const struct cci_reg_sequence s5kgd2_mode_6528x4896_regs[] = {
+static const struct cci_reg_sequence s5kgd2_mode_6528x4896_regs[] __maybe_unused = {
 	{ CCI_REG16(0x6028), 0x2000 },
 	{ CCI_REG16(0x602a), 0x2a08 },
 	{ CCI_REG16(0x6f12), 0x0001 },
@@ -2056,17 +2061,6 @@ struct s5kgd2_mode {
 
 static const struct s5kgd2_mode s5kgd2_supported_modes[] = {
 	{
-		.width = 6528,
-		.height = 4896,
-		.hts = 20592,
-		.vts = 5128,
-		.link_freq_idx = S5KGD2_LF_IDX_ALL,
-		.reg_list = {
-			.regs = s5kgd2_mode_6528x4896_regs,
-			.num_regs = ARRAY_SIZE(s5kgd2_mode_6528x4896_regs),
-		},
-	},
-	{
 		.width = 3264,
 		.height = 2448,
 		.hts = 18000,
@@ -2192,8 +2186,10 @@ static int s5kgd2_init_controls(struct s5kgd2 *s5kgd2)
 	struct v4l2_ctrl_handler *ctrl_hdlr = &s5kgd2->ctrl_handler;
 	const struct s5kgd2_mode *mode = s5kgd2->mode;
 	s64 pixel_rate, hblank, vblank, exposure_max;
+	struct v4l2_ctrl *ctrl;
+	u32 orientation = V4L2_CAMERA_ORIENTATION_FRONT, rotation = 90;
 
-	v4l2_ctrl_handler_init(ctrl_hdlr, 6);
+	v4l2_ctrl_handler_init(ctrl_hdlr, 9);
 
 	s5kgd2->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr,
 					&s5kgd2_ctrl_ops, V4L2_CID_LINK_FREQ,
@@ -2237,6 +2233,30 @@ static int s5kgd2_init_controls(struct s5kgd2 *s5kgd2)
 						S5KGD2_ANALOG_GAIN_MAX,
 						S5KGD2_ANALOG_GAIN_STEP,
 						S5KGD2_ANALOG_GAIN_MIN);
+
+	/*
+	 * Mounting-info ctrls: libcamera's CameraSensor reads only their
+	 * defaults for the Location/Rotation properties (0.8.0 has no DT
+	 * fallback), so expose them read-only. The GD2 is the front camera;
+	 * the 3264x2448 binned frame needs a 90-degree clockwise rotation to
+	 * be upright (2026-11-29 GUI test). READ_ONLY => the ctrl handler
+	 * setup skips them and userspace writes get EACCES; NULL ops by design.
+	 */
+	device_property_read_u32(s5kgd2->dev, "orientation", &orientation);
+	device_property_read_u32(s5kgd2->dev, "rotation", &rotation);
+
+	ctrl = v4l2_ctrl_new_std_menu(ctrl_hdlr, NULL,
+				      V4L2_CID_CAMERA_ORIENTATION,
+				      V4L2_CAMERA_ORIENTATION_EXTERNAL, 0,
+				      orientation);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+
+	ctrl = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
+				 V4L2_CID_CAMERA_SENSOR_ROTATION,
+				 0, 359, 1, rotation);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
 	s5kgd2->sd.ctrl_handler = ctrl_hdlr;
 
