@@ -1447,22 +1447,37 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	writel_relaxed(val, csiphy->base +
 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 5));
 
+	/* Stock KMD v2.1.2 start sequence (cam_csiphy_start: after
+	 * update_lane_selection) programs the common block unconditionally
+	 * for BOTH PHY types (csiphy_common_reg_2_1_2, reset=false):
+	 * 0x1084<-0, 0x108C<-0 (1us), 0x101C<-0x7A, 0x1018<-0x01.
+	 * Mainline carried 0x101C=0x02 and never wrote 0x1084/0x108C.
+	 * CTRL7 0x7A is the value the stock C-PHY path already uses here
+	 * (GN5 first-frame) and the stock D-PHY streams of csiphy2/csiphy4
+	 * run with it on this machine (3P9 regression = stock-proven). */
+	writel_relaxed(0x00, csiphy->base +
+		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 33));
+	writel_relaxed(0x00, csiphy->base +
+		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 35));
+	udelay(1);
+	writel_relaxed(0x7A, csiphy->base +
+		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 7));
+
 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL6_COMMON_PWRDN_B;
 	writel_relaxed(val, csiphy->base +
 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 6));
-
-	val = 0x02;
-	writel_relaxed(val, csiphy->base +
-		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 7));
-
-	val = 0x00;
-	writel_relaxed(val, csiphy->base +
-		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
 
 	if (csiphy_is_gen2(csiphy->camss->res->version))
 		csiphy_gen2_config_lanes(csiphy, settle_cnt);
 	else
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
+
+	/* Stock release_from_reset_state, 2PH non-combo: 0x1000 <- 0x02
+	 * (mode select; the 3PH branch above mirrors its 0x0E + delay
+	 * sibling). Mainline left this register at 0x00 = stock's
+	 * 2PH-combo value and never released into D-PHY mission mode. */
+	writel_relaxed(0x02, csiphy->base +
+		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
 
 	/* IRQ_MASK registers - disable all interrupts */
 	for (i = 11; i < 22; i++) {

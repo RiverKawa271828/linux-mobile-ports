@@ -144,9 +144,12 @@ static void __csid_configure_rx(struct csid_device *csid,
 
 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
 
-	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
-	if (cphy)
-		val |= CSI2_RX_CFG1_MISR_ENABLE;
+	/* Stock cam_ife_csid_ver2_enable_csi2 writes cfg1 MISR_EN (bit 6)
+	 * unconditionally for both lane types; it is the per-lane error
+	 * MISR diagnostic, not a data-path gate (stock 3P9/GD2 both run
+	 * with it set). Keep it on for D-PHY too so the readback window
+	 * can use the same instrument stock has. */
+	val = CSI2_RX_CFG1_ECC_CORRECTION_EN | CSI2_RX_CFG1_MISR_ENABLE;
 	if (vc > 3)
 		val |= CSI2_RX_CFG1_VC_MODE;
 
