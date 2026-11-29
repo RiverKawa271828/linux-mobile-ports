@@ -31,8 +31,11 @@
  *    SAME PLL block bytes and pairs them with csiphy4 Datarate 1804.8 Mbps
  *    -> link-freq 902.4MHz. Sensor bytes are stock-identical; only our
  *    csiphy-facing basis assignment was wrong.
- *  - Stream on/off = 0x0100 <- 0x0001/0x0000 (bin groups g3/g4; Volla
- *    reg_addr_stream = 0x0100 write 0x01).
+ *  - Stream on/off = 0x0100 <- 0x01/0x00 as an 8-bit write (bin groups
+ *    g3/g4 carry dataType=1; Volla reg_addr_stream = 0x0100 write 0x01;
+ *    the stock Exynos driver uses write8()). A 16-bit write of 0x0001
+ *    lands 0x00 in 0x0100 (standby) + 0x01 in 0x0101, so the sensor
+ *    never streams - this was the GD2 zero-packet wall.
  *  - Exposure = 0x0202 (Volla reg_addr_exposure), min 12 lines (bin
  *    minLineCount). Analog gain = 0x0204, code/1024 = multiplier, 1x = 1024,
  *    max 16x = 16384 (Volla s5kgd2sp ana_gain table).
@@ -67,11 +70,18 @@
 /* Samsung page select (word port: 0x602a = addr, 0x6f12 = data) */
 #define S5KGD2_REG_PAGE_SELECT		CCI_REG16(0x6028)
 
-#define S5KGD2_REG_MODE_SELECT		CCI_REG16(0x0100)
-#define S5KGD2_MODE_STREAMING		0x0001	/* bin g3: 0x0100 <- 0x0001 */
-#define S5KGD2_MODE_STANDBY		0x0000	/* bin g4 */
+/* 0x0100/0x0104 are 8-bit registers: the vendor bin records carry
+ * dataType=1 (8-bit) for these, every mode/init record is 16-bit.
+ * A 16-bit CCI_REG16 write of 0x0001 puts 0x00 into 0x0100 (standby)
+ * and 0x01 into 0x0101; reading 16-bit at 0x0100 then returns 0x0001,
+ * which looked like "stream on" but never was. Match the stock Exynos
+ * GD2 driver's write8(0x0100, 0x01) and write the byte directly.
+ */
+#define S5KGD2_REG_MODE_SELECT		CCI_REG8(0x0100)
+#define S5KGD2_MODE_STREAMING		0x01	/* bin g3: 8-bit data */
+#define S5KGD2_MODE_STANDBY		0x00	/* bin g4: 8-bit data */
 
-#define S5KGD2_REG_GROUP_HOLD		CCI_REG16(0x0104)	/* bin g5/g6 */
+#define S5KGD2_REG_GROUP_HOLD		CCI_REG8(0x0104)	/* bin g5/g6 */
 #define S5KGD2_GROUP_HOLD_ON		0x0001
 #define S5KGD2_GROUP_HOLD_OFF		0x0000
 
@@ -2241,7 +2251,7 @@ static void s5kgd2_dbg_state(struct s5kgd2 *s5kgd2, const char *when)
 		const char *name;
 		unsigned int addr;
 	} regs[] = {
-		{ "stream",	CCI_REG16(0x0100) },
+		{ "stream",	CCI_REG8(0x0100) },
 		{ "mipi0",	CCI_REG16(0x0110) },
 		{ "mipi1",	CCI_REG16(0x0114) },
 		{ "mipi2",	CCI_REG16(0x0116) },
@@ -2258,8 +2268,15 @@ static void s5kgd2_dbg_state(struct s5kgd2 *s5kgd2, const char *when)
 	for (i = 0; i < ARRAY_SIZE(regs); i++) {
 		if (cci_read(s5kgd2->regmap, regs[i].addr, &v64, NULL) == 0) {
 			val = (unsigned int)v64;
-			dev_info(s5kgd2->dev, "state[%s] %s(0x%04x)=0x%04x\n",
-				 when, regs[i].name, regs[i].addr, val);
+			/* Print the decoded address and honour the CCI_REG8/
+			 * CCI_REG16 width, so 0x0100 reads back as 0x01
+			 * (streaming) instead of the old two-byte 0x0001. */
+			dev_info(s5kgd2->dev,
+				 "state[%s] %s(0x%04x)=0x%0*x (%u-bit)\n",
+				 when, regs[i].name,
+				 (unsigned int)CCI_REG_ADDR(regs[i].addr),
+				 (int)CCI_REG_WIDTH_BYTES(regs[i].addr) * 2, val,
+				 (unsigned int)CCI_REG_WIDTH(regs[i].addr));
 		}
 	}
 }
