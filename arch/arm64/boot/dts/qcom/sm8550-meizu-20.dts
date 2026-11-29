@@ -443,6 +443,13 @@
 		pinctrl-0 = <&i2s1_default>, <&dmic01_default>, <&dmic23_default>;
 		pinctrl-names = "default";
 
+		/* 【音频轮(2026-11-30)：TX 宏 DMIC 采集的 mic 供电 = vdd-micb 轨
+		 * （stock "VA MIC BIAS" 门控 "Digital Mic0-5" 同一物理轨，audio轮
+		 * FDT 审计；129 通话配方 DMIC1+DMIC2）。跨组件 DAPM：vdd-micb =
+		 * va-macro REGULATOR_SUPPLY widget（fork 4b76af3d3829 同款挂法）。】 */
+		audio-routing = "TX DMIC1", "vdd-micb",
+				"TX DMIC2", "vdd-micb";
+
 		model = "MEIZU20";
 		/* 【T4(2026-10-04)：WCD/SWR 链下卡变体 = stock flyme 音频拓扑对齐
 		 * （stock = wcd 本体 disabled + 无 soundwire 节点 + SEC-MI2S×
@@ -507,16 +514,38 @@
 			};
 		};
 
-		/* 【录音轮 A0(2026-10-06)：VA 宏 DMIC capture——stock flyme 录音 =
-		 * SoC PDM 数字麦（S4-RECORDING-RECON 定稿，WCD 零关系），节点照抄
-		 * HDK 同构模板 sm8550-hdk.dts:266。cpu 备选 = VA_CODEC_DMA_TX_0
-		 * （AFE 协商失败换它）；DMIC0–3 ↔ lpi gpio6/7、8/9 物理映射有模糊
-		 * 性，上机逐值对拍定案（recon §7-3）。】 */
+		/* 【音频轮(2026-11-30)：mic 域定谳 = TX 宏 PDM DMIC——stock 通话施工图
+		 * (129)「TX DMIC MUX1/2 = DMIC1+DMIC2」控件实名 = lpass-cdc-tx-macro
+		 * （wcd938x stock 全禁：codec node disabled + wcd-disabled=1 +
+		 * 10-19 dmesg "codec is disabled"×2）。stock dai-link 真值表 =
+		 * tx_dma_tx3(TX_CODEC_DMA_TX_3 ↔ tx_macro_tx1) + va_dma_tx0
+		 * (VA_CODEC_DMA_TX_0 ↔ va_macro_tx1) 双链并存；A0 时代 va 链误用
+		 * TX3 口 + HDK 模板混搭 = 零样本根因（DSP 在 VA/TX0 等，mic 数据在
+		 * TX 宏域）。LPI pin func1 解码（主线 pingroup 序）：gpio6/7=dmic1、
+		 * gpio8/9=dmic2 = 现役 pinctrl 已对。TX3 = RXTX TX3（AUDIO-METHOD
+		 * §2.5 已知映射）。】 */
+		tx-dai-link {
+			link-name = "TX Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&lpass_txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		/* 低功耗 VA 域（stock va_dma_tx0 同构保留；DSP intf = VA/TX0） */
 		va-dai-link {
 			link-name = "VA Capture";
 
 			cpu {
-				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
 			};
 
 			codec {
