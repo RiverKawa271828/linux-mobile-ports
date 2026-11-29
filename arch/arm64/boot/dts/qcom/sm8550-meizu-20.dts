@@ -1798,11 +1798,74 @@
 	pinctrl-0 = <&cci1_0_default &cci1_1_default>;
 	pinctrl-1 = <&cci1_0_sleep &cci1_1_sleep>;
 
+	/* master 0 = stock C1_M0 (5E9 depth): upstream cci1_0_default pins
+	 * gpio114(sda2)/115(scl2) match the stock m0_active pinctrl exactly. */
+	cci1_i2c0: i2c-bus@0 {
+		reg = <0>;
+		clock-frequency = <1000000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
 	cci1_i2c1: i2c-bus@1 {
 		reg = <1>;
 		clock-frequency = <1000000>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+	};
+};
+
+/*
+ * 【5E9 景深轮（2026-11-29）：全参数逆向真值，零猜值（stock FDT qcom,cam-sensor2
+ * "C1_M0_S5K5E9YX04" + sensormodule bin（全 159 条 8-bit 记录，dataType 面闭环：
+ * GD2 那 5 条 8-bit 对照组实证解码器判读）+ flyme dmesg 四件套）。
+ * ★总线 = cci1 (ac16000) master 0 —— stock m0_active = gpio114(sda2)/115(scl2)
+ * 普通 cci_i2c mux（= 上游 cci1_0_default 原样），与 GD2（m1 = 208/209 aon_cci）
+ * 同控制器不同 master 不同 pin 域；旧注释「5E9=cci0」作废（R1 时代未实证）。
+ * 其余真值：slave 0x20 8-bit = 0x10 7-bit / csiphy-sd-index 1 / MCLK3 = tlmm103
+ * （cam3_default 上游现成）/ RESET3 = tlmm119 / vio 1.8V = pm8008i_l6 /
+ * vdig 1.2V = pm8008j_l1 / vana 2.8V = pm8008i_l4（phandle 节点级精解析 0x72a/
+ * 0x72d/0x72e）/ position yaw 180 x roll 90（GN5/3P9 同款家族 → rotation 270）。
+ * link-freq = stock Datarate 876.8Mbps / 2 = 438.4M；2 data lanes；2592x1944。
+ * ★头号坑已写死在驱动：5E9 全 bin 记录 = 8-bit 数据写（dataType=1），stream-on
+ * = 0x0101←0x03 + 0x0100←0x01 两条 8-bit（顺序不可换、宽度不可合）。CFA 标签
+ * SRGGB10 = 公开驱动默认，未眼判定谳（R/G/B 三色目标轮挂用户窗）。】
+ */
+&cci1_i2c0 {
+	s5k5e9yx04: camera-sensor@10 {
+		compatible = "samsung,s5k5e9yx04";
+		reg = <0x10>;
+
+		orientation = <1>;	/* rear (yaw 180) */
+		rotation = <270>;	/* yaw 180 x roll 90, GN5/3P9 家族 */
+
+		reset-gpios = <&tlmm 119 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam3_default>;
+		pinctrl-1 = <&cam3_sleep>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		clock-names = "mclk";
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vddio-supply = <&pm8008i_l6>;
+		vddd-supply = <&pm8008j_l1>;
+		vdda-supply = <&pm8008i_l4>;
+
+		port {
+			s5k5e9yx04_ep: endpoint {
+				/* stock csiphy1 datarate 876.8 Mbps (flyme
+				 * dmesg 2026-11-27) -> link-freq 438.4 MHz */
+				link-frequencies = /bits/ 64 <438400000>;
+				/* D-PHY 2 data lanes, camss 0-based positions
+				   (3P9/GD2 family convention) */
+				clock-lanes = <7>;
+				data-lanes = <0 1>;
+				remote-endpoint = <&csiphy1_in>;
+			};
+		};
 	};
 };
 
@@ -1945,6 +2008,17 @@
 		csiphy3_in: endpoint {
 			data-lanes = <0 1 2>;
 			remote-endpoint = <&s5kgn5sp_ep>;
+		};
+	};
+
+	/* 5E9 景深 → CSIPHY1（stock csiphy-sd-index=1，DPHY 2-lane） */
+	port@1 {
+		reg = <1>;
+
+		csiphy1_in: endpoint {
+			clock-lanes = <7>;
+			data-lanes = <0 1>;
+			remote-endpoint = <&s5k5e9yx04_ep>;
 		};
 	};
 };
