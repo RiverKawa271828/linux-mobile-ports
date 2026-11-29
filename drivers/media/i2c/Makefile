@@ -133,6 +133,7 @@ obj-$(CONFIG_VIDEO_S5K3M5) += s5k3m5.o
 obj-$(CONFIG_VIDEO_S5K3P9SX) += s5k3p9sx.o
 obj-$(CONFIG_VIDEO_S5KGN5SP) += s5kgn5sp.o
 obj-$(CONFIG_VIDEO_S5KGD2SP03) += s5kgd2sp03.o
+obj-$(CONFIG_VIDEO_S5K5E9YX04) += s5k5e9yx04.o
 obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
 obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
 obj-$(CONFIG_VIDEO_S5KJN1) += s5kjn1.o

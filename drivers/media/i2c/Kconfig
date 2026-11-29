@@ -834,6 +834,16 @@ config VIDEO_S5KGD2SP03
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kgd2sp03.
 
+config VIDEO_S5K5E9YX04
+	tristate "Samsung S5K5E9YX04 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for Samsung S5K5E9YX04 5MP raw
+	  camera sensor (Meizu 20 rear depth, D-PHY 2-lane link).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k5e9yx04.
+
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"
 	help
