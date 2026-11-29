@@ -39,10 +39,10 @@
  *  - Exposure = 0x0202 (Volla reg_addr_exposure), min 12 lines (bin
  *    minLineCount). Analog gain = 0x0204, code/1024 = multiplier, 1x = 1024,
  *    max 16x = 16384 (Volla s5kgd2sp ana_gain table).
- *  - Bayer: quad (4-cell) die, hardware-binned output is Gr-first standard
- *    Bayer (MTK RAW_4CELL_HW_BAYER_Gr) -> SGRGB10 labels; single-shot
- *    validation against a known-colour target still pending (3P9 lesson:
- *    verify empirically, the grey-path decode cannot distinguish).
+ *  - Bayer: quad (4-cell) die. The 4-cell raw pattern is Gr-first, but the
+ *    hardware-binned output is RGGB (V4L2 SRGGB10). Red-target eye test
+ *    2026-11-29: srggb decode reproduces the red packet, while grbg/gbrg
+ *    render it green and bggr blue. The earlier SGRBG10 label was wrong.
  *  - Full-res mode is quad-bayer; the stock remosaic patch (g7 tail) is
  *    applied at every stream start like the vendor FW patch. If binned
  *    modes misbehave on hardware, try dropping the patch per-mode.
@@ -113,8 +113,8 @@ static const s64 s5kgd2_link_freq_menu[] = {
 };
 #define S5KGD2_LF_IDX_ALL		0
 
-/* Quad-bayer die; HW-binned output is Gr-first standard Bayer. */
-static const u32 s5kgd2_mbus_format = MEDIA_BUS_FMT_SGRBG10_1X10;
+/* Quad-bayer die; HW-binned output is RGGB (red-target eye test 2026-11-29). */
+static const u32 s5kgd2_mbus_format = MEDIA_BUS_FMT_SRGGB10_1X10;
 
 /* r126 settle-gap: stock timeline (flyme dmesg 2026-11-27) = res regs ->
  * START_DEV 15ms, first SOF +60ms. 1s vs 15ms both proved packet-neutral
