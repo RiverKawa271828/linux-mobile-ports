@@ -661,10 +661,6 @@ static int va_dmic_clk_enable(struct snd_soc_component *component,
 	if (enable) {
 		clk_div = va->dmic_clk_div;
 		(*dmic_clk_cnt)++;
-		/* r170 probe */
-		dev_info(component->dev,
-			 "VADMIC en dmic=%u reg=0x%x div=%u cnt=%d\n",
-			 dmic, dmic_clk_reg, clk_div, *dmic_clk_cnt);
 		if (*dmic_clk_cnt == 1) {
 			snd_soc_component_update_bits(component,
 					      CDC_VA_TOP_CSR_DMIC_CFG,
@@ -676,11 +672,6 @@ static int va_dmic_clk_enable(struct snd_soc_component *component,
 			snd_soc_component_update_bits(component, dmic_clk_reg,
 						      CDC_VA_DMIC_EN_MASK,
 						      CDC_VA_DMIC_ENABLE);
-			/* r170 probe */
-			dev_info(component->dev,
-				 "VADMIC write dmic=%u reg=0x%x rb=0x%x\n",
-				 dmic, dmic_clk_reg,
-				 snd_soc_component_read(component, dmic_clk_reg));
 		} else {
 			if (*dmic_clk_div > clk_div) {
 				snd_soc_component_update_bits(component,

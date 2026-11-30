@@ -230,11 +230,6 @@ static int q6apm_dai_prepare(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 
-	/* r169 probe */
-	dev_info(dev, "Q6APM prepare pcm%d stream=%d rate=%u ch=%u push_pull=%d\n",
-		 substream->pcm->device, substream->stream, runtime->rate,
-		 runtime->channels, q6apm_is_graph_in_push_pull_mode(prtd->graph));
-
 	cfg.direction = substream->stream;
 	cfg.sample_rate = runtime->rate;
 	cfg.num_channels = runtime->channels;
@@ -346,10 +341,6 @@ static int q6apm_dai_trigger(struct snd_soc_component *component,
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct q6apm_dai_rtd *prtd = runtime->private_data;
 	int ret = 0;
-
-	/* r169 probe */
-	dev_info(component->dev, "Q6APM trigger pcm%d stream=%d cmd=%d\n",
-		 substream->pcm->device, substream->stream, cmd);
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
