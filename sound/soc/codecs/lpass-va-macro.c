@@ -1653,6 +1653,19 @@ static int __va_macro_probe(struct platform_device *pdev)
 		goto err;
 	}
 
+	/*
+	 * DMIC_CFG bit7 ("reset all DMICs") comes out of reset asserted, which
+	 * gates the PDM clock outputs of *both* macros.  Boards whose PDM mics
+	 * are wired to the TX macro (m2381: mic domain = TX macro PDM DMIC)
+	 * enable those clocks through SWR_DMICn_CTL in the TX macro, and that
+	 * driver has no access to this VA-macro register, so release the global
+	 * reset here.  The stock techpack does exactly the same in
+	 * lpass_cdc_dmic_clk_enable() before enabling any DMIC clock.
+	 */
+	regmap_update_bits(va->regmap, CDC_VA_TOP_CSR_DMIC_CFG,
+			   CDC_VA_RESET_ALL_DMICS_MASK,
+			   CDC_VA_RESET_ALL_DMICS_DISABLE);
+
 	/**
 	 * old version of codecs do not have a reliable way to determine the
 	 * version from registers, get them from soc specific data
