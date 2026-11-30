@@ -884,21 +884,23 @@ static int tx_macro_dmic_clk_enable(struct snd_soc_component *component,
 	return 0;
 }
 
-static int tx_macro_enable_dmic(struct snd_soc_dapm_widget *w,
-				struct snd_kcontrol *kcontrol, int event)
+/* DMIC index selected by the TX DMIC MUXn control of this decimator
+ * (CFG0 bits 7:4 hold 1..8 for DMIC0..7, 0 = ZERO).  Returns -1 when the
+ * decimator is not routed to a PDM DMIC. */
+static int tx_macro_dec_dmic(struct snd_soc_component *component, u8 decimator)
 {
-	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	int cfg0, sel;
 
-	switch (event) {
-	case SND_SOC_DAPM_PRE_PMU:
-		tx_macro_dmic_clk_enable(component, w->shift, true);
-		break;
-	case SND_SOC_DAPM_POST_PMD:
-		tx_macro_dmic_clk_enable(component, w->shift, false);
-		break;
-	}
+	cfg0 = snd_soc_component_read(component,
+				      CDC_TX_INP_MUX_ADC_MUXn_CFG0(decimator));
+	if (cfg0 < 0)
+		return -1;
 
-	return 0;
+	sel = (cfg0 & CDC_TX_MACRO_DMIC_MUX_SEL_MASK) >> 4;
+	if (!sel || sel > 8)
+		return -1;
+
+	return sel - 1;
 }
 
 static void tx_macro_update_smic_sel_v9(struct snd_soc_component *component,
@@ -1094,6 +1096,13 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 		snd_soc_component_write_field(component, dec_cfg_reg,
 					      CDC_TXn_ADC_MODE_MASK,
 					      tx->dec_mode[decimator]);
+		/* PDM DMIC clock must run before the decimator starts */
+		if (tx->dec_mode[decimator] == MSM_DMIC) {
+			int dmic = tx_macro_dec_dmic(component, decimator);
+
+			if (dmic >= 0)
+				tx_macro_dmic_clk_enable(component, dmic, true);
+		}
 		/* Enable TX PGA Mute */
 		snd_soc_component_write_field(component, tx_vol_ctl_reg,
 					      CDC_TXn_PGA_MUTE_MASK, 0x1);
@@ -1199,6 +1208,12 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_write_field(component, tx_vol_ctl_reg,
 					      CDC_TXn_CLK_EN_MASK, 0x0);
+		if (tx->dec_mode[decimator] == MSM_DMIC) {
+			int dmic = tx_macro_dec_dmic(component, decimator);
+
+			if (dmic >= 0)
+				tx_macro_dmic_clk_enable(component, dmic, false);
+		}
 		snd_soc_component_write_field(component, dec_cfg_reg,
 					      CDC_TXn_ADC_MODE_MASK, 0x0);
 		snd_soc_component_write_field(component, tx_vol_ctl_reg,
@@ -1595,30 +1610,14 @@ static const struct snd_soc_dapm_widget tx_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("TX DMIC MUX6", SND_SOC_NOPM, 4, 0, &tx_dmic6_mux),
 	SND_SOC_DAPM_MUX("TX DMIC MUX7", SND_SOC_NOPM, 4, 0, &tx_dmic7_mux),
 
-	SND_SOC_DAPM_ADC_E("TX DMIC0", NULL, SND_SOC_NOPM, 0, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC1", NULL, SND_SOC_NOPM, 1, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC2", NULL, SND_SOC_NOPM, 2, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC3", NULL, SND_SOC_NOPM, 3, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC4", NULL, SND_SOC_NOPM, 4, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC5", NULL, SND_SOC_NOPM, 5, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC6", NULL, SND_SOC_NOPM, 6, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("TX DMIC7", NULL, SND_SOC_NOPM, 7, 0,
-			   tx_macro_enable_dmic,
-			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_INPUT("TX DMIC0"),
+	SND_SOC_DAPM_INPUT("TX DMIC1"),
+	SND_SOC_DAPM_INPUT("TX DMIC2"),
+	SND_SOC_DAPM_INPUT("TX DMIC3"),
+	SND_SOC_DAPM_INPUT("TX DMIC4"),
+	SND_SOC_DAPM_INPUT("TX DMIC5"),
+	SND_SOC_DAPM_INPUT("TX DMIC6"),
+	SND_SOC_DAPM_INPUT("TX DMIC7"),
 
 	SND_SOC_DAPM_MUX_E("TX DEC0 MUX", SND_SOC_NOPM,
 			   TX_MACRO_DEC0, 0,
