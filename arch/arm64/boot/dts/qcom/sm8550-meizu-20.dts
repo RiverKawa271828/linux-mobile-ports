@@ -2074,6 +2074,16 @@
 	vdd-micb-supply = <&audio_va_micbias>;
 };
 
+/* 【音频轮 P1.5(2026-12-01)：TX 宏 PDM DMIC 时钟真值 = stock FDT
+ * qcom,tx-dmic-sample-rate = 0x249f00 = 2400000 ⇒ MCLK/2(9.6MHz) ÷ 2.4MHz
+ * = DIV4（SWR_DMICn_CTL 应落 0x05 = divider 4 | PDM clk enable bit0）。
+ * 主线 tx 宏驱动原本从不使能 DMIC 时钟（只写 divider），PDM 无时钟 ⇒
+ * decimator 无样本 ⇒ LPAIF TX3 采集 DMA 零数据（arecord -EIO）。fork 已补
+ * tx_macro_dmic_clk_enable（仿 VA 宏 va_dmic_clk_enable 的既有形态）。】 */
+&lpass_txmacro {
+	qcom,tx-dmic-sample-rate = <2400000>;
+};
+
 /* 【D：WSA macro 本机无器件（WSA883x 证伪），关闭——音频战役在案】 */
 &lpass_wsamacro {
 	status = "disabled";
