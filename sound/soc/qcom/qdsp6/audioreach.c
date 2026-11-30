@@ -635,10 +635,6 @@ int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev,
 		rc = 0;
 	}
 
-	/* r169 probe: every APM command with its outcome (MM3 vs MM4 diff) */
-	dev_info(dev, "ARCMD op=0x%x rsp=0x%x tok=0x%x rc=%d st=0x%x\n",
-		 hdr->opcode, rsp_opcode, hdr->token, rc, result->status);
-
 err:
 	mutex_unlock(cmd_lock);
 	return rc;
