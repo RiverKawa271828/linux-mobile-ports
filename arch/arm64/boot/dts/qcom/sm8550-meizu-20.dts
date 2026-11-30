@@ -443,12 +443,12 @@
 		pinctrl-0 = <&i2s1_default>, <&dmic01_default>, <&dmic23_default>;
 		pinctrl-names = "default";
 
-		/* 【音频轮(2026-11-30)：TX 宏 DMIC 采集的 mic 供电 = vdd-micb 轨
-		 * （stock "VA MIC BIAS" 门控 "Digital Mic0-5" 同一物理轨，audio轮
-		 * FDT 审计；129 通话配方 DMIC1+DMIC2）。跨组件 DAPM：vdd-micb =
-		 * va-macro REGULATOR_SUPPLY widget（fork 4b76af3d3829 同款挂法）。】 */
-		audio-routing = "TX DMIC1", "vdd-micb",
-				"TX DMIC2", "vdd-micb";
+		/* 【音频轮 P1.5(2026-12-01)：板载麦走 VA 宏（va-dai-link），其
+		 * DMIC 供电路由由 lpass-va-macro 驱动内部自带
+		 * （VA DMIC0..3 ← vdd-micb，REGULATOR_SUPPLY 同组件），DTS 不再需要
+		 * audio-routing。旧版这里的 "TX DMIC1/2" ← "vdd-micb" 是 tx 宏时代
+		 * 的残留：tx 宏已不在卡内 ⇒ 路由添加失败 ⇒ 整卡 probe -22
+		 * （上机实证 2026-12-01）。】 */
 
 		model = "MEIZU20";
 		/* 【T4(2026-10-04)：WCD/SWR 链下卡变体 = stock flyme 音频拓扑对齐
