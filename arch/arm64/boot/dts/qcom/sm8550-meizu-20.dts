@@ -2055,7 +2055,10 @@
  * §1.4，v2 的 4800000 为 inf 偏差）；vdd-micb = gpio0 门控轨（主线 DAPM
  * optional，音频暂停档无消费者不使能）】 */
 &lpass_vamacro {
-	qcom,dmic-sample-rate = <600000>;
+	/* 【2026-12-01 P1.5 试验：stock 值 600000（→ DIV16 → 600kHz PDM 时钟）
+	 * 下麦克风数字静音；PDM 麦常见规格 ≥1.0MHz，先试 2400000（DIV4 →
+	 * 2.4MHz）验证「时钟低于麦规格」假设。若有效再回填真值说明。】 */
+	qcom,dmic-sample-rate = <2400000>;
 	vdd-micb-supply = <&audio_va_micbias>;
 };
 
