@@ -2448,7 +2448,6 @@ static int __tx_macro_probe(struct platform_device *pdev)
 	if (IS_ERR(tx->pds))
 		return PTR_ERR(tx->pds);
 
-	tx_macro_dmic_clk_div_init(tx);
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base)) {
@@ -2479,6 +2478,9 @@ static int __tx_macro_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, tx);
 
 	tx->dev = dev;
+
+	/* DMIC PDM clock divider (needs tx->dev, so it must follow the assignment) */
+	tx_macro_dmic_clk_div_init(tx);
 
 	/* Set active_decimator default value */
 	tx->active_decimator[TX_MACRO_AIF1_CAP] = -1;
