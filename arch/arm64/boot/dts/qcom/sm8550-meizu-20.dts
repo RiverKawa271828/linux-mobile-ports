@@ -514,18 +514,22 @@
 			};
 		};
 
-		/* 【音频轮 P1.5(2026-12-01) mic 采集真形 = VA 宏 codec + TX3 DSP 端口。
-		 * 依据两条独立参考，同形：
-		 *  ① 上游 sm8550-mtp.dts 的 va-dai-link：cpu = q6apmbedai
-		 *     TX_CODEC_DMA_TX_3，codec = lpass_vamacro（hamoa/kaanapali 同片
-		 *     新板用 VA_CODEC_DMA_TX_0，MTP 用 TX3 —— 本机照 MTP/社区实测形）。
-		 *  ② 社区 meizu20-linux（shum-elli，同内核 7.3.0 线、mic 实测可用）
-		 *     的 DTS 同样 = VA 宏 + TX3，且没有独立的 TX Capture 链。
-		 * 物理理由：板载 PDM 麦在 LPI dmic1/dmic2 引脚上，由 VA 宏减压，
-		 * 其 AIF 经 TX3（RXTX）端口出到 DSP；TX 宏在 stock 里只服务于 WCD
-		 * 通话链（本机 WCD disabled），两条链同时声明 TX3 会撞端口。
+		/* 【音频 P1.5 收官(2026-12-01)：mic 采集真形 = VA 宏 codec + TX3 DSP
+		 * 端口。依据：
+		 *  ① 上游 sm8550-mtp.dts / sm8550-hdk.dts 的 va-dai-link 同形：
+		 *     cpu = q6apmbedai TX_CODEC_DMA_TX_3，codec = lpass_vamacro
+		 *     （新板 hamoa/kaanapali 用 VA_CODEC_DMA_TX_0）。
+		 *  ② 社区 meizu20-linux（shum-elli）栈 = 我方 r91 原样（DTS 仅 IPA
+		 *     差），DTS 同为 VA 宏 + TX3、无独立 TX Capture 链 —— 仅作形态
+		 *     参考；其「麦克风」修复是设备出现级（缺 conf.d 软链），非出声
+		 *     级，不作可用性证据。
+		 * 物理理由：板载 PDM 麦在 LPI dmic1/dmic2 引脚上，由 VA 宏减压；
+		 * ASoC 层以 TX3 端口配对，DSP 侧 LPAIF 接口由拓扑设备子图决定
+		 * （必须 VA / CODEC_INTF_IDX TX0；RXTX/TX3 收不到数据，11-30 实证）。
+		 * TX 宏在 stock 只服务 WCD 通话链（本机 WCD disabled），两条链同
+		 * 声明 TX3 会撞端口。
 		 * DMIC 控制 = VA 域：VA DEC0 MUX=VA_DMIC + VA DMIC MUX0=DMIC1/2 +
-		 * VA_DEC0 Volume（= 用户态 UCM Mic 段，shum-elli 同款）。】 */
+		 * VA_DEC0 Volume（用户态 UCM Mic1/Mic2 段同款）。】 */
 		va-dai-link {
 			link-name = "VA Capture";
 
@@ -2051,23 +2055,25 @@
 	status = "okay";
 };
 
-/* 【A：RT va-macro qcom,va-dmic-sample-rate = 0x927c0 = 600000（AUDIT-T4
- * §1.4，v2 的 4800000 为 inf 偏差）；vdd-micb = gpio0 门控轨（主线 DAPM
- * optional，音频暂停档无消费者不使能）】 */
+/* 【A：va-macro vdd-micb = gpio0 门控轨（主线 DAPM optional，无消费者不
+ * 使能）；qcom,dmic-sample-rate 定稿 = 2400000 = stock 的录音 PDM 时钟
+ * （stock FDT qcom,tx-dmic-sample-rate = 0x00249F00；VA 宏 MCLK 9.6MHz
+ * ÷ 4 = DIV4 → 2.4MHz）。stock 的 VA 属性原值 600000（DIV16 → 600kHz）
+ * 不是录音时钟：板载 PDM 麦 = TX/VA 宏共享 DMIC 线，stock 录音由 TX 宏
+ * 供 2.4MHz；我方板载麦由 VA 宏减压（无 tx-dai-link）⇒ VA 宏直接配录音
+ * 时钟。实证（r173，2026-12-01）：600kHz 全零；2.4MHz 非零（max 5806）。】 */
 &lpass_vamacro {
-	/* 【2026-12-01 P1.5 试验：stock 值 600000（→ DIV16 → 600kHz PDM 时钟）
-	 * 下麦克风数字静音；PDM 麦常见规格 ≥1.0MHz，先试 2400000（DIV4 →
-	 * 2.4MHz）验证「时钟低于麦规格」假设。若有效再回填真值说明。】 */
 	qcom,dmic-sample-rate = <2400000>;
 	vdd-micb-supply = <&audio_va_micbias>;
 };
 
-/* 【音频轮 P1.5(2026-12-01)：TX 宏 PDM DMIC 时钟真值 = stock FDT
- * qcom,tx-dmic-sample-rate = 0x249f00 = 2400000 ⇒ MCLK/2(9.6MHz) ÷ 2.4MHz
- * = DIV4（SWR_DMICn_CTL 应落 0x05 = divider 4 | PDM clk enable bit0）。
- * 主线 tx 宏驱动原本从不使能 DMIC 时钟（只写 divider），PDM 无时钟 ⇒
- * decimator 无样本 ⇒ LPAIF TX3 采集 DMA 零数据（arecord -EIO）。fork 已补
- * tx_macro_dmic_clk_enable（仿 VA 宏 va_dmic_clk_enable 的既有形态）。】 */
+/* 【音频 P1.5 收官(2026-12-01)：板载麦最终不在 TX 宏 —— 单采集链 = VA 宏
+ * DMIC + TX3 DSP 端口（va-dai-link），TX 宏不在卡内（无 tx-dai-link，卡上
+ * 无 TX DMIC 控件）。本节点保持 dtsi 默认（enabled，stock 同形），不需要
+ * pinctrl/status override：LPI dmic01/23 引脚由 sound 节点统一持有（DMIC
+ * 线两宏共享）。属性保持 stock 真值 2400000（= FDT 0x00249F00）：驱动 probe
+ * 用它算 DIV4（缺失则告警回 DIV2），同时是 TX 链（WCD/通话，我方暂挂起）
+ * 复燃时的现成配置；驱动侧 PDM 时钟使能修复按 stock techpack 形态保留。】 */
 &lpass_txmacro {
 	qcom,tx-dmic-sample-rate = <2400000>;
 };
