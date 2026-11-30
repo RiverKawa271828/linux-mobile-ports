@@ -42,6 +42,13 @@
 /* Default divider for AMIC and DMIC clock: DIV2 */
 #define CDC_TX_SWR_MIC_CLK_DEFAULT	0
 #define CDC_TX_SWR_DMIC_CLK_SEL_MASK	GENMASK(3, 1)
+/* PDM clock output enable.  Without this bit the DMIC clock never runs, so the
+ * decimator produces no samples, the AIF feeds nothing into the LPAIF capture
+ * path and the DMA starves (capture read blocks, then fails with -EIO).
+ * The VA macro (va_dmic_clk_enable) and the stock techpack both program it;
+ * the TX macro never did, leaving PDM DMIC capture silent. */
+#define CDC_TX_SWR_DMIC_EN_MASK		BIT(0)
+#define CDC_TX_SWR_DMIC_ENABLE		BIT(0)
 #define CDC_TX_TOP_CSR_SWR_DMIC1_CTL	(0x00C4)
 #define CDC_TX_TOP_CSR_SWR_DMIC2_CTL	(0x00C8)
 #define CDC_TX_TOP_CSR_SWR_DMIC3_CTL	(0x00CC)
@@ -286,6 +293,15 @@ struct tx_macro {
 	int dec_mode[NUM_DECIMATORS];
 	struct lpass_macro *pds;
 	bool bcs_clk_en;
+	u8 dmic_clk_div;
+	s32 dmic_0_1_clk_cnt;
+	s32 dmic_2_3_clk_cnt;
+	s32 dmic_4_5_clk_cnt;
+	s32 dmic_6_7_clk_cnt;
+	u8 dmic_0_1_clk_div;
+	u8 dmic_2_3_clk_div;
+	u8 dmic_4_5_clk_div;
+	u8 dmic_6_7_clk_div;
 };
 #define to_tx_macro(_hw) container_of(_hw, struct tx_macro, hw)
 
@@ -611,6 +627,55 @@ static const struct regmap_config tx_regmap_config = {
 	.readable_reg = tx_is_rw_register,
 };
 
+/*
+ * DMIC PDM clock divider.  The PDM clock is derived from the macro MCLK/2
+ * (9.6MHz, same convention as the stock techpack and the VA macro):
+ * divider = 9.6MHz / qcom,tx-dmic-sample-rate.  m2381 stock = 2400000 -> DIV4.
+ */
+static void tx_macro_dmic_clk_div_init(struct tx_macro *tx)
+{
+	u32 mclk_rate = MCLK_FREQ / 2;
+	u32 sample_rate, div;
+
+	tx->dmic_clk_div = TX_MACRO_CLK_DIV_2;
+
+	if (of_property_read_u32(tx->dev->of_node, "qcom,tx-dmic-sample-rate",
+				 &sample_rate) || !sample_rate ||
+	    mclk_rate % sample_rate) {
+		dev_warn(tx->dev,
+			 "missing/invalid qcom,tx-dmic-sample-rate, using DIV2\n");
+		return;
+	}
+
+	div = mclk_rate / sample_rate;
+	switch (div) {
+	case 2:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_2;
+		break;
+	case 3:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_3;
+		break;
+	case 4:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_4;
+		break;
+	case 6:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_6;
+		break;
+	case 8:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_8;
+		break;
+	case 16:
+		tx->dmic_clk_div = TX_MACRO_CLK_DIV_16;
+		break;
+	default:
+		dev_warn(tx->dev, "unsupported DMIC rate %u (div %u), using DIV2\n",
+			 sample_rate, div);
+		return;
+	}
+
+	dev_dbg(tx->dev, "DMIC sample rate %u -> DIV%u\n", sample_rate, div);
+}
+
 static int tx_macro_mclk_enable(struct tx_macro *tx,
 				bool mclk_enable)
 {
@@ -747,6 +812,89 @@ static int tx_macro_mclk_event(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_POST_PMD:
 		return tx_macro_mclk_enable(tx, false);
 	default:
+		break;
+	}
+
+	return 0;
+}
+
+static int tx_macro_dmic_clk_enable(struct snd_soc_component *component,
+				    u32 dmic, bool enable)
+{
+	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
+	u16 dmic_clk_reg;
+	s32 *dmic_clk_cnt;
+	u8 *dmic_clk_div;
+	u8 clk_div;
+
+	switch (dmic) {
+	case 0:
+	case 1:
+		dmic_clk_cnt = &tx->dmic_0_1_clk_cnt;
+		dmic_clk_div = &tx->dmic_0_1_clk_div;
+		dmic_clk_reg = CDC_TX_TOP_CSR_SWR_DMIC0_CTL;
+		break;
+	case 2:
+	case 3:
+		dmic_clk_cnt = &tx->dmic_2_3_clk_cnt;
+		dmic_clk_div = &tx->dmic_2_3_clk_div;
+		dmic_clk_reg = CDC_TX_TOP_CSR_SWR_DMIC1_CTL;
+		break;
+	case 4:
+	case 5:
+		dmic_clk_cnt = &tx->dmic_4_5_clk_cnt;
+		dmic_clk_div = &tx->dmic_4_5_clk_div;
+		dmic_clk_reg = CDC_TX_TOP_CSR_SWR_DMIC2_CTL;
+		break;
+	case 6:
+	case 7:
+		dmic_clk_cnt = &tx->dmic_6_7_clk_cnt;
+		dmic_clk_div = &tx->dmic_6_7_clk_div;
+		dmic_clk_reg = CDC_TX_TOP_CSR_SWR_DMIC3_CTL;
+		break;
+	default:
+		dev_err(component->dev, "%s: invalid DMIC selection %u\n",
+			__func__, dmic);
+		return -EINVAL;
+	}
+
+	if (enable) {
+		(*dmic_clk_cnt)++;
+		if (*dmic_clk_cnt == 1) {
+			clk_div = tx->dmic_clk_div;
+			snd_soc_component_update_bits(component, dmic_clk_reg,
+					CDC_TX_SWR_DMIC_CLK_SEL_MASK,
+					clk_div << 1);
+			snd_soc_component_update_bits(component, dmic_clk_reg,
+					CDC_TX_SWR_DMIC_EN_MASK,
+					CDC_TX_SWR_DMIC_ENABLE);
+			*dmic_clk_div = clk_div;
+		}
+	} else {
+		(*dmic_clk_cnt)--;
+		if (*dmic_clk_cnt == 0) {
+			snd_soc_component_update_bits(component, dmic_clk_reg,
+					CDC_TX_SWR_DMIC_EN_MASK, 0);
+			snd_soc_component_update_bits(component, dmic_clk_reg,
+					CDC_TX_SWR_DMIC_CLK_SEL_MASK, 0);
+			*dmic_clk_div = 0;
+		}
+	}
+
+	return 0;
+}
+
+static int tx_macro_enable_dmic(struct snd_soc_dapm_widget *w,
+				struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		tx_macro_dmic_clk_enable(component, w->shift, true);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		tx_macro_dmic_clk_enable(component, w->shift, false);
 		break;
 	}
 
@@ -1447,14 +1595,30 @@ static const struct snd_soc_dapm_widget tx_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("TX DMIC MUX6", SND_SOC_NOPM, 4, 0, &tx_dmic6_mux),
 	SND_SOC_DAPM_MUX("TX DMIC MUX7", SND_SOC_NOPM, 4, 0, &tx_dmic7_mux),
 
-	SND_SOC_DAPM_INPUT("TX DMIC0"),
-	SND_SOC_DAPM_INPUT("TX DMIC1"),
-	SND_SOC_DAPM_INPUT("TX DMIC2"),
-	SND_SOC_DAPM_INPUT("TX DMIC3"),
-	SND_SOC_DAPM_INPUT("TX DMIC4"),
-	SND_SOC_DAPM_INPUT("TX DMIC5"),
-	SND_SOC_DAPM_INPUT("TX DMIC6"),
-	SND_SOC_DAPM_INPUT("TX DMIC7"),
+	SND_SOC_DAPM_ADC_E("TX DMIC0", NULL, SND_SOC_NOPM, 0, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC1", NULL, SND_SOC_NOPM, 1, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC2", NULL, SND_SOC_NOPM, 2, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC3", NULL, SND_SOC_NOPM, 3, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC4", NULL, SND_SOC_NOPM, 4, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC5", NULL, SND_SOC_NOPM, 5, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC6", NULL, SND_SOC_NOPM, 6, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC_E("TX DMIC7", NULL, SND_SOC_NOPM, 7, 0,
+			   tx_macro_enable_dmic,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_MUX_E("TX DEC0 MUX", SND_SOC_NOPM,
 			   TX_MACRO_DEC0, 0,
@@ -2283,6 +2447,8 @@ static int __tx_macro_probe(struct platform_device *pdev)
 	tx->pds = lpass_macro_pds_init(dev);
 	if (IS_ERR(tx->pds))
 		return PTR_ERR(tx->pds);
+
+	tx_macro_dmic_clk_div_init(tx);
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base)) {
