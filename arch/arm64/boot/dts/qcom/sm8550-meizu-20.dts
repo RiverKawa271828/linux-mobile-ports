@@ -514,38 +514,23 @@
 			};
 		};
 
-		/* 【音频轮(2026-11-30)：mic 域定谳 = TX 宏 PDM DMIC——stock 通话施工图
-		 * (129)「TX DMIC MUX1/2 = DMIC1+DMIC2」控件实名 = lpass-cdc-tx-macro
-		 * （wcd938x stock 全禁：codec node disabled + wcd-disabled=1 +
-		 * 10-19 dmesg "codec is disabled"×2）。stock dai-link 真值表 =
-		 * tx_dma_tx3(TX_CODEC_DMA_TX_3 ↔ tx_macro_tx1) + va_dma_tx0
-		 * (VA_CODEC_DMA_TX_0 ↔ va_macro_tx1) 双链并存；A0 时代 va 链误用
-		 * TX3 口 + HDK 模板混搭 = 零样本根因（DSP 在 VA/TX0 等，mic 数据在
-		 * TX 宏域）。LPI pin func1 解码（主线 pingroup 序）：gpio6/7=dmic1、
-		 * gpio8/9=dmic2 = 现役 pinctrl 已对。TX3 = RXTX TX3（AUDIO-METHOD
-		 * §2.5 已知映射）。】 */
-		tx-dai-link {
-			link-name = "TX Capture";
-
-			cpu {
-				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
-			};
-
-			codec {
-				sound-dai = <&lpass_txmacro 0>;
-			};
-
-			platform {
-				sound-dai = <&q6apm>;
-			};
-		};
-
-		/* 低功耗 VA 域（stock va_dma_tx0 同构保留；DSP intf = VA/TX0） */
+		/* 【音频轮 P1.5(2026-12-01) mic 采集真形 = VA 宏 codec + TX3 DSP 端口。
+		 * 依据两条独立参考，同形：
+		 *  ① 上游 sm8550-mtp.dts 的 va-dai-link：cpu = q6apmbedai
+		 *     TX_CODEC_DMA_TX_3，codec = lpass_vamacro（hamoa/kaanapali 同片
+		 *     新板用 VA_CODEC_DMA_TX_0，MTP 用 TX3 —— 本机照 MTP/社区实测形）。
+		 *  ② 社区 meizu20-linux（shum-elli，同内核 7.3.0 线、mic 实测可用）
+		 *     的 DTS 同样 = VA 宏 + TX3，且没有独立的 TX Capture 链。
+		 * 物理理由：板载 PDM 麦在 LPI dmic1/dmic2 引脚上，由 VA 宏减压，
+		 * 其 AIF 经 TX3（RXTX）端口出到 DSP；TX 宏在 stock 里只服务于 WCD
+		 * 通话链（本机 WCD disabled），两条链同时声明 TX3 会撞端口。
+		 * DMIC 控制 = VA 域：VA DEC0 MUX=VA_DMIC + VA DMIC MUX0=DMIC1/2 +
+		 * VA_DEC0 Volume（= 用户态 UCM Mic 段，shum-elli 同款）。】 */
 		va-dai-link {
 			link-name = "VA Capture";
 
 			cpu {
-				sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
 			};
 
 			codec {
