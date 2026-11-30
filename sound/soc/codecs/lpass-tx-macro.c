@@ -862,17 +862,27 @@ static int tx_macro_dmic_clk_enable(struct snd_soc_component *component,
 		(*dmic_clk_cnt)++;
 		if (*dmic_clk_cnt == 1) {
 			clk_div = tx->dmic_clk_div;
-			snd_soc_component_update_bits(component, dmic_clk_reg,
+			int r1, r2, v1, v2, v3;
+
+			r1 = snd_soc_component_update_bits(component, dmic_clk_reg,
 					CDC_TX_SWR_DMIC_CLK_SEL_MASK,
 					clk_div << 1);
-			snd_soc_component_update_bits(component, dmic_clk_reg,
+			v1 = snd_soc_component_read(component, dmic_clk_reg);
+			r2 = snd_soc_component_update_bits(component, dmic_clk_reg,
 					CDC_TX_SWR_DMIC_EN_MASK,
 					CDC_TX_SWR_DMIC_ENABLE);
+			v2 = snd_soc_component_read(component, dmic_clk_reg);
+			v3 = snd_soc_component_read(component, dmic_clk_reg);
+			dev_info(component->dev,
+				 "DMICCLK en dmic=%u reg=0x%x div=%u r1=%d v1=0x%x r2=%d v2=0x%x v3=0x%x\n",
+				 dmic, dmic_clk_reg, clk_div, r1, v1, r2, v2, v3);
 			*dmic_clk_div = clk_div;
 		}
 	} else {
 		(*dmic_clk_cnt)--;
 		if (*dmic_clk_cnt == 0) {
+			dev_info(component->dev, "DMICCLK dis dmic=%u reg=0x%x\n",
+				 dmic, dmic_clk_reg);
 			snd_soc_component_update_bits(component, dmic_clk_reg,
 					CDC_TX_SWR_DMIC_EN_MASK, 0);
 			snd_soc_component_update_bits(component, dmic_clk_reg,
