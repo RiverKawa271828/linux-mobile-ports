@@ -493,6 +493,7 @@ struct cs35l45_private {
 	struct regulator *vdd_a;
 	bool initialized;
 	bool sysclk_set;
+	bool fast_switch_done;
 	u8 slot_width;
 	u8 slot_count;
 	int amplifier_mode;
