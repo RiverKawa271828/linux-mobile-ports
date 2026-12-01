@@ -31,6 +31,14 @@ static const struct reg_sequence cs35l45_patch[] = {
 	{ CS35L45_BOOST_CCM_CFG,	0xF0000003 },
 	{ CS35L45_BOOST_DCM_CFG,	0x08710220 },
 	{ CS35L45_ERROR_RELEASE,	0x00200000 },
+	/*
+	 * Meizu stock HAL sets "BBPE Enable Switch"=1 at speaker setup
+	 * (BLOCK_ENABLES2 bit13; stock idle register 0x2010).  The upstream
+	 * 7.3 driver only has ASP_EN (bit4), so the boost path ran without
+	 * BBPE and clipped earlier at high output.  The BPE series is queued
+	 * for 7.5; until then this single bit is the stock-parity setting.
+	 */
+	{ CS35L45_BLOCK_ENABLES2,	0x00002010 },
 };
 
 int cs35l45_apply_patch(struct cs35l45_private *cs35l45)
