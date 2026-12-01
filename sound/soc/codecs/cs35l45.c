@@ -9,6 +9,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/ctype.h>
+#include <linux/kstrtox.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/firmware.h>
@@ -20,6 +21,13 @@
 #include <sound/tlv.h>
 
 #include "cs35l45.h"
+
+/* CSPL firmware algorithm ID (Protection firmware controls live here) */
+#define CS35L45_ALGID			0x000000cd
+#define CS35L45_CSPL_CMD_UPDATE_PARAM	8
+#define CS35L45_FAST_SWITCH_STRLEN	32
+
+static int cs35l45_fast_switch(struct cs35l45_private *cs35l45);
 
 static bool cs35l45_check_cspl_mbox_sts(const enum cs35l45_cspl_mboxcmd cmd,
 					enum cs35l45_cspl_mboxstate sts)
@@ -133,7 +141,13 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 		regmap_set_bits(cs35l45->regmap, CS35L45_PWRMGT_CTL,
 				   CS35L45_MEM_RDY_MASK);
 
-		return wm_adsp_event(w, kcontrol, event);
+		ret = wm_adsp_event(w, kcontrol, event);
+		if (ret)
+			return ret;
+		if (!cs35l45->fast_switch_done &&
+		    cs35l45_fast_switch(cs35l45) == 0)
+			cs35l45->fast_switch_done = true;
+		return 0;
 	case SND_SOC_DAPM_PRE_PMD:
 		if (cs35l45->dsp.preloaded)
 			return 0;
@@ -144,10 +158,147 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 				return ret;
 		}
 
-		return wm_adsp_early_event(w, kcontrol, event);
+		ret = wm_adsp_early_event(w, kcontrol, event);
+		cs35l45->fast_switch_done = false;
+		return ret;
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Meizu stock HAL loads a per-use-case CSPL parameter blob at path enable
+ * ("speaker" path: spk-music.txt for @31, rcv-music.txt for @30) via
+ * CSPL_UPDATE_PARAMS_CONFIG + CSPL_COMMAND=UPDATE_PARAM.  The plain .bin
+ * only carries the defaults; without this the protection/tuning runs with
+ * the wrong parameter set (see docs/audio-protection-revival-card §0.2).
+ *
+ * Non-fatal by design: the first DSP boot at system start may happen before
+ * meizu-audio-route.sh writes CAL_*; in that case the command fails and the
+ * audio-path event retries after the calibrated re-boot.
+ */
+static int cs35l45_fast_switch(struct cs35l45_private *cs35l45)
+{
+	const char *fw_name;
+	const struct firmware *fw;
+	__be32 *data_ctl_buf = NULL;
+	__be32 cmd_ctl, st_ctl;
+	char val_str[CS35L45_FAST_SWITCH_STRLEN];
+	s32 data_ctl_len, val;
+	int ret, i, j, k;
+	bool fw_running = false;
+
+	if (!cs35l45->dsp.part)
+		return 0;
+	if (strstr(cs35l45->dsp.part, "spk"))
+		fw_name = "spk-music.txt";
+	else if (strstr(cs35l45->dsp.part, "rcv"))
+		fw_name = "rcv-music.txt";
+	else
+		return 0;
+
+	ret = request_firmware(&fw, fw_name, cs35l45->dev);
+	if (ret < 0) {
+		dev_info(cs35l45->dev,
+			 "fast-switch: %s unavailable (%d), keeping .bin defaults\n",
+			 fw_name, ret);
+		return 0;
+	}
+
+	/* First value = number of 32-bit words in the parameter blob. */
+	for (i = 0, j = 0; i < fw->size && fw->data[i] != ','; i++) {
+		if (fw->data[i] == ' ' || fw->data[i] == '\n' ||
+		    fw->data[i] == '\r')
+			continue;
+		if (j >= sizeof(val_str) - 1) {
+			ret = -EINVAL;
+			goto exit;
+		}
+		val_str[j++] = fw->data[i];
+	}
+	val_str[j] = '\0';
+	ret = kstrtos32(val_str, 10, &data_ctl_len);
+	if (ret < 0 || data_ctl_len <= 0 || data_ctl_len > 512) {
+		ret = -EINVAL;
+		goto exit;
+	}
+	i++;	/* skip the comma */
+
+	data_ctl_buf = kcalloc(data_ctl_len, sizeof(__be32), GFP_KERNEL);
+	if (!data_ctl_buf) {
+		ret = -ENOMEM;
+		goto exit;
+	}
+	data_ctl_buf[0] = cpu_to_be32(data_ctl_len);
+
+	for (j = 0, k = 1; i <= fw->size; i++) {
+		if (i == fw->size || fw->data[i] == ',') {
+			val_str[j] = '\0';
+			if (j) {
+				ret = kstrtos32(val_str, 10, &val);
+				if (ret < 0)
+					goto exit;
+				if (k < data_ctl_len)
+					data_ctl_buf[k] = cpu_to_be32(val);
+				k++;
+			}
+			j = 0;
+		} else if (fw->data[i] == ' ' || fw->data[i] == '\n' ||
+			   fw->data[i] == '\r') {
+			continue;
+		} else {
+			if (j >= sizeof(val_str) - 1) {
+				ret = -EINVAL;
+				goto exit;
+			}
+			val_str[j++] = fw->data[i];
+		}
+	}
+
+	ret = wm_adsp_write_ctl(&cs35l45->dsp, "CSPL_UPDATE_PARAMS_CONFIG",
+				WMFW_ADSP2_YM, CS35L45_ALGID, data_ctl_buf,
+				data_ctl_len * sizeof(__be32));
+	if (ret < 0) {
+		dev_warn(cs35l45->dev, "fast-switch: write params failed: %d\n",
+			 ret);
+		goto exit;
+	}
+
+	cmd_ctl = cpu_to_be32(CS35L45_CSPL_CMD_UPDATE_PARAM);
+	ret = wm_adsp_write_ctl(&cs35l45->dsp, "CSPL_COMMAND", WMFW_ADSP2_XM,
+				CS35L45_ALGID, &cmd_ctl, sizeof(cmd_ctl));
+	if (ret < 0) {
+		dev_warn(cs35l45->dev, "fast-switch: UPDATE_PARAM failed: %d\n",
+			 ret);
+		goto exit;
+	}
+
+	for (i = 0; i < 5; i++) {
+		ret = wm_adsp_read_ctl(&cs35l45->dsp, "CSPL_STATE",
+				       WMFW_ADSP2_XM, CS35L45_ALGID, &st_ctl,
+				       sizeof(st_ctl));
+		if (ret < 0)
+			goto exit;
+		if (be32_to_cpu(st_ctl) == 0) {
+			fw_running = true;
+			break;
+		}
+		usleep_range(100, 110);
+	}
+	if (!fw_running) {
+		dev_warn(cs35l45->dev, "fast-switch: CSPL not running (0x%x)\n",
+			 be32_to_cpu(st_ctl));
+		ret = -EIO;
+		goto exit;
+	}
+
+	dev_info(cs35l45->dev, "fast-switch: %s loaded, CSPL running\n",
+		 fw_name);
+	ret = 0;
+exit:
+	kfree(data_ctl_buf);
+	release_firmware(fw);
+	return ret;
 }
 
 static int cs35l45_dsp_audio_ev(struct snd_soc_dapm_widget *w,
@@ -155,11 +306,18 @@ static int cs35l45_dsp_audio_ev(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		return cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
-						 CSPL_MBOX_CMD_RESUME);
+		ret = cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
+						CSPL_MBOX_CMD_RESUME);
+		if (ret)
+			return ret;
+		if (!cs35l45->fast_switch_done &&
+		    cs35l45_fast_switch(cs35l45) == 0)
+			cs35l45->fast_switch_done = true;
+		return 0;
 	case SND_SOC_DAPM_PRE_PMD:
 		return cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
 						 CSPL_MBOX_CMD_PAUSE);
