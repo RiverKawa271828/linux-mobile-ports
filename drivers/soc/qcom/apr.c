@@ -421,11 +421,6 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
 	int len = abuf->len;
 
 	hdr = buf;
-	dev_info_ratelimited(gpr->dev,
-			     "GPR RX #%lld: ver=%u src=%04x dest=%04x opcode=0x%08x token=%u len=%d\n",
-			     (long long)atomic64_read(&gpr_rx_count),
-			     (u32)hdr->version, hdr->src_port, hdr->dest_port,
-			     hdr->opcode, hdr->token, len);
 	ver = hdr->version;
 	if (ver > GPR_PKT_VER + 1)
 		return -EINVAL;
