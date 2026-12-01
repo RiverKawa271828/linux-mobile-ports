@@ -107,18 +107,6 @@ static int cs35l45_global_en_ev(struct snd_soc_dapm_widget *w,
 		regmap_write(cs35l45->regmap, CS35L45_GLOBAL_ENABLES,
 			     CS35L45_GLOBAL_EN_MASK);
 
-		/*
-		 * Meizu stock enables BBPE (BLOCK_ENABLES2 bit13) whenever
-		 * the amp path is up; stock idle value is 0x2010
-		 * (ASP_EN | BBPE).  Write it exactly here instead of a
-		 * read-modify-write: the register carries status bits and
-		 * the regmap cache can otherwise drop bit13 (observed cache
-		 * 0x08000010 after the probe patch).  This runs for both the
-		 * direct (ASP_RX) and DSP paths.
-		 */
-		regmap_write(cs35l45->regmap, CS35L45_BLOCK_ENABLES2,
-			     0x00002010);
-
 		usleep_range(CS35L45_POST_GLOBAL_EN_US, CS35L45_POST_GLOBAL_EN_US + 100);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
@@ -144,6 +132,20 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_PRE_PMU:
 		if (cs35l45->dsp.cs_dsp.booted)
 			return 0;
+
+		/*
+		 * Meizu stock sets BBPE (BLOCK_ENABLES2 bit13, stock value
+		 * 0x2010 = ASP_EN|BBPE) at speaker setup, i.e. BEFORE the
+		 * DSP core boots.  Do not write this register after the boot:
+		 * a full-register write of 0x2010 clears the cs_dsp bits and
+		 * the CSPL loses the calibration (observed CAL_R_SELECTED=0
+		 * -> oversight gain 0 -> protection mutes the output).
+		 * This runs before wm_adsp_early_event, so the firmware load
+		 * and CAL_* sync see BBPE already on.  It covers both the
+		 * direct and DSP paths because the UCM always preloads.
+		 */
+		regmap_write(cs35l45->regmap, CS35L45_BLOCK_ENABLES2,
+			     0x00002010);
 
 		return wm_adsp_early_event(w, kcontrol, event);
 	case SND_SOC_DAPM_POST_PMU:
