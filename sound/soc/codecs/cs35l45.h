@@ -544,6 +544,7 @@ struct cs35l45_private {
 	bool sysclk_set;
 	bool sync_en;
 	bool sync_pin_set;
+	bool fast_switch_done;
 	u8 slot_width;
 	u8 slot_count;
 	int amplifier_mode;
