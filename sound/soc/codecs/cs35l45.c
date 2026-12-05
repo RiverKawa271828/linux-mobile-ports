@@ -27,7 +27,16 @@
 #define CS35L45_CSPL_CMD_UPDATE_PARAM	8
 #define CS35L45_FAST_SWITCH_STRLEN	32
 
+/* Meizu stock calibration defaults (vendor wm_adsp.c:10-12).  Per-unit
+ * values arrive from userspace via the "DSP Set CAL_*" mixer controls
+ * (HAL writes them before enabling the speaker path).
+ */
+#define CS35L45_CAL_STATUS_DEFAULT	1
+#define CS35L45_CAL_AMBIENT_DEFAULT	30
+#define CS35L45_CAL_R_DEFAULT		8392
+
 static int cs35l45_fast_switch(struct cs35l45_private *cs35l45);
+static void cs35l45_dsp_cal_verify(struct cs35l45_private *cs35l45);
 
 static bool cs35l45_check_cspl_mbox_sts(const enum cs35l45_cspl_mboxcmd cmd,
 					enum cs35l45_cspl_mboxstate sts)
@@ -158,6 +167,9 @@ static int cs35l45_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 		ret = wm_adsp_event(w, kcontrol, event);
 		if (ret)
 			return ret;
+
+		cs35l45_dsp_cal_verify(cs35l45);
+
 		if (!cs35l45->fast_switch_done &&
 		    cs35l45_fast_switch(cs35l45) == 0)
 			cs35l45->fast_switch_done = true;
@@ -758,6 +770,179 @@ static const struct snd_soc_dapm_route cs35l45_dapm_routes[] = {
 	{ "SPK", NULL, "AMP Enable"},
 };
 
+/*
+ * Meizu stock "DSP Set" calibration controls (vendor wm_adsp.c:3612).  The
+ * HAL writes these before enabling the speaker path; they only update the
+ * driver-side cache — no hardware access, so they are safe at any time.
+ * The values reach the CSPL XM coefficients in cs35l45_dsp_pre_run(), at
+ * the same point stock applies them (after core enable, before core start).
+ * Stock derives CHECKSUM from CAL_R + 1 on the CAL_R write; keep that.
+ */
+static int cs35l45_cal_ambient_get(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = cs35l45->cal_ambient;
+
+	return 0;
+}
+
+static int cs35l45_cal_ambient_put(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	cs35l45->cal_ambient = ucontrol->value.integer.value[0];
+	dev_dbg(cs35l45->dev, "put ambient = %d\n", cs35l45->cal_ambient);
+
+	return 0;
+}
+
+static int cs35l45_cal_r_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = cs35l45->cal_r;
+
+	return 0;
+}
+
+static int cs35l45_cal_r_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	cs35l45->cal_r = ucontrol->value.integer.value[0];
+	cs35l45->cal_checksum = cs35l45->cal_r + CS35L45_CAL_STATUS_DEFAULT;
+	dev_dbg(cs35l45->dev, "put cal_r = %d, cal_checksum = %d\n",
+		cs35l45->cal_r, cs35l45->cal_checksum);
+
+	return 0;
+}
+
+static int cs35l45_cal_status_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = cs35l45->cal_status;
+
+	return 0;
+}
+
+static int cs35l45_cal_status_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	cs35l45->cal_status = ucontrol->value.integer.value[0];
+	dev_dbg(cs35l45->dev, "put calib status = %d\n", cs35l45->cal_status);
+
+	return 0;
+}
+
+static int cs35l45_cal_checksum_get(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	ucontrol->value.integer.value[0] = cs35l45->cal_checksum;
+
+	return 0;
+}
+
+static int cs35l45_cal_checksum_put(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+
+	cs35l45->cal_checksum = ucontrol->value.integer.value[0];
+	dev_dbg(cs35l45->dev, "put calib checksum = %d\n", cs35l45->cal_checksum);
+
+	return 0;
+}
+
+/*
+ * cs_dsp_run() calls this through the wm_adsp pre_run hook, with pwr_lock
+ * held, after the core is enabled and before cs_dsp syncs the set controls
+ * and starts the core — the same point Meizu stock applies the calibration
+ * (vendor wm_adsp.c "wm_halo_apply_calibration").  cs_dsp_coeff_write_ctrl()
+ * only updates the ctl cache here (core not running yet); the following
+ * cs_dsp_coeff_sync_controls() pushes it into XM so the protection core
+ * boots on a valid calibration.  pwr_lock is already held: use the unlocked
+ * cs_dsp primitives, wm_adsp_write_ctl() would self-deadlock.
+ * Stock writes CAL_R -> CAL_STATUS -> CAL_CHECKSUM for the SPK_PROT
+ * firmware (CAL_AMBIENT is only consumed by the cali/diag firmwares).
+ */
+static int cs35l45_dsp_pre_run(struct wm_adsp *dsp)
+{
+	struct cs35l45_private *cs35l45 = container_of(dsp, struct cs35l45_private, dsp);
+	static const char * const names[] = { "CAL_R", "CAL_STATUS", "CAL_CHECKSUM" };
+	const u32 vals[3] = { cs35l45->cal_r, cs35l45->cal_status, cs35l45->cal_checksum };
+	struct cs_dsp_coeff_ctl *cs_ctl;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		cs_ctl = cs_dsp_get_ctl(&dsp->cs_dsp, names[i], WMFW_ADSP2_XM,
+					CS35L45_ALGID);
+		if (!cs_ctl) {
+			dev_err(cs35l45->dev, "DSP1: calibration ctl \"%s\" missing\n",
+				names[i]);
+			return -ENOENT;
+		}
+	}
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		__be32 val = cpu_to_be32(vals[i]);
+
+		cs_ctl = cs_dsp_get_ctl(&dsp->cs_dsp, names[i], WMFW_ADSP2_XM,
+					CS35L45_ALGID);
+		ret = cs_dsp_coeff_write_ctrl(cs_ctl, 0, &val, sizeof(val));
+		if (ret < 0) {
+			dev_err(cs35l45->dev, "DSP1: write %s failed: %d\n",
+				names[i], ret);
+			return ret;
+		}
+	}
+
+	dev_info(cs35l45->dev, "DSP1: calibration set for boot: CAL_R=%d STATUS=%d CHECKSUM=%d\n",
+		 cs35l45->cal_r, cs35l45->cal_status, cs35l45->cal_checksum);
+
+	return 0;
+}
+
+/*
+ * Post-boot check (stock logs the same shape): the CSPL should report
+ * running state 0 with our calibration selected.  Read-only and advisory —
+ * failures show up in the log and in meizu-audio-route's verification.
+ */
+static void cs35l45_dsp_cal_verify(struct cs35l45_private *cs35l45)
+{
+	struct wm_adsp *dsp = &cs35l45->dsp;
+	__be32 state = 0, selected = 0;
+
+	if (wm_adsp_read_ctl(dsp, "CSPL_STATE", WMFW_ADSP2_XM, CS35L45_ALGID,
+			     &state, sizeof(state)))
+		return;
+
+	if (wm_adsp_read_ctl(dsp, "CAL_R_SELECTED", WMFW_ADSP2_XM, CS35L45_ALGID,
+			     &selected, sizeof(selected)))
+		return;
+
+	dev_info(cs35l45->dev, "DSP1: CSPL state=%u CAL_R_SELECTED=%u (set %d)\n",
+		 be32_to_cpu(state), be32_to_cpu(selected), cs35l45->cal_r);
+}
+
 static const char * const amplifier_mode_texts[] = {"SPK", "RCV"};
 static SOC_ENUM_SINGLE_DECL(amplifier_mode_enum, SND_SOC_NOPM, 0,
 			    amplifier_mode_texts);
@@ -780,6 +965,14 @@ static const struct snd_kcontrol_new cs35l45_controls[] = {
 			 0, cs35l45_dig_pcm_vol_tlv),
 	WM_ADSP2_PRELOAD_SWITCH("DSP1", 1),
 	WM_ADSP_FW_CONTROL("DSP1", 0),
+	SOC_SINGLE_EXT("DSP Set CAL_AMBIENT", SND_SOC_NOPM, 0, 0xFFFFFF, 0,
+		       cs35l45_cal_ambient_get, cs35l45_cal_ambient_put),
+	SOC_SINGLE_EXT("DSP Set CAL_R", SND_SOC_NOPM, 0, 0xFFFFFF, 0,
+		       cs35l45_cal_r_get, cs35l45_cal_r_put),
+	SOC_SINGLE_EXT("DSP Set CAL_STATUS", SND_SOC_NOPM, 0, 0xFFFFFF, 0,
+		       cs35l45_cal_status_get, cs35l45_cal_status_put),
+	SOC_SINGLE_EXT("DSP Set CAL_CHECKSUM", SND_SOC_NOPM, 0, 0xFFFFFF, 0,
+		       cs35l45_cal_checksum_get, cs35l45_cal_checksum_put),
 };
 
 static int cs35l45_set_pll(struct cs35l45_private *cs35l45, unsigned int freq)
@@ -1560,6 +1753,16 @@ static int cs35l45_dsp_init(struct cs35l45_private *cs35l45)
 
 	ret = wm_halo_init(dsp);
 
+	/* Meizu stock calibration: cache defaults; cs35l45_dsp_pre_run() pushes
+	 * them into the CSPL XM coefficients on every DSP boot (stock applies
+	 * them at the same point, between core enable and core start).
+	 */
+	cs35l45->cal_ambient = CS35L45_CAL_AMBIENT_DEFAULT;
+	cs35l45->cal_r = CS35L45_CAL_R_DEFAULT;
+	cs35l45->cal_status = CS35L45_CAL_STATUS_DEFAULT;
+	cs35l45->cal_checksum = CS35L45_CAL_R_DEFAULT + CS35L45_CAL_STATUS_DEFAULT;
+	dsp->pre_run = cs35l45_dsp_pre_run;
+
 	regmap_multi_reg_write(cs35l45->regmap, cs35l45_fs_errata_patch,
 						   ARRAY_SIZE(cs35l45_fs_errata_patch));
 
@@ -1707,3 +1910,4 @@ MODULE_DESCRIPTION("ASoC CS35L45 driver");
 MODULE_AUTHOR("James Schulman, Cirrus Logic Inc, <james.schulman@cirrus.com>");
 MODULE_AUTHOR("Richard Fitzgerald <rf@opensource.cirrus.com>");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("FW_CS_DSP");

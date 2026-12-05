@@ -497,6 +497,13 @@ struct cs35l45_private {
 	u8 slot_width;
 	u8 slot_count;
 	int amplifier_mode;
+	/* "DSP Set CAL_*" cache (Meizu stock semantics: userspace writes these
+	 * mixer controls, cs35l45_dsp_pre_run() applies them at DSP boot)
+	 */
+	int cal_ambient;
+	int cal_r;
+	int cal_status;
+	int cal_checksum;
 	int irq_invert;
 	int irq;
 	unsigned int i2c_addr;
