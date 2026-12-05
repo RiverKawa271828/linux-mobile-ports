@@ -900,6 +900,18 @@ static int cs35l45_dsp_pre_run(struct wm_adsp *dsp)
 				names[i]);
 			return -ENOENT;
 		}
+		/*
+		 * The firmware enables its controls only after the core
+		 * starts, so at this point ctl->enabled is still 0 and
+		 * cs_dsp_coeff_sync_controls() (below, still inside
+		 * cs_dsp_run()) would skip them - the calibration then
+		 * never reaches XM and the CSPL selects whatever the .bin
+		 * carried (observed: SEL decaying to 8392 on some boots,
+		 * verified 9599 on others - boot-to-boot nondeterminism).
+		 * Stock pushes the calibration unconditionally, so force
+		 * the flag for these three ctls before the write.
+		 */
+		cs_ctl->enabled = 1;
 	}
 
 	for (i = 0; i < ARRAY_SIZE(names); i++) {
