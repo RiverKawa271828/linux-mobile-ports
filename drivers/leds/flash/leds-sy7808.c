@@ -327,23 +327,19 @@ static int sy7808_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct led_init_data init_data = {};
-	struct fwnode_handle *child = NULL;
-	struct fwnode_handle *alt_child = NULL;
+	struct fwnode_handle *child;
 	struct sy7808 *chip;
 	int ret;
 
-	device_for_each_child_node(dev, alt_child) {
-		if (!child)
-			child = alt_child;
-		else
-			fwnode_handle_put(alt_child);
-	}
+	child = device_get_next_child_node(dev, NULL);
 	if (!child)
 		return dev_err_probe(dev, -EINVAL, "No LED node\n");
 
 	chip = devm_kzalloc(dev, sizeof(*chip), GFP_KERNEL);
-	if (!chip)
+	if (!chip) {
+		fwnode_handle_put(child);
 		return -ENOMEM;
+	}
 
 	chip->dev = dev;
 	mutex_init(&chip->mutex);
