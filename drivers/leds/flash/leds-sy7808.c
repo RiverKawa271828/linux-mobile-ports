@@ -88,6 +88,8 @@
 
 #define SY7808_RAMP_MAX_MS		10000U
 #define SY7808_RAMP_MIN_STEP_NS		(1U * NSEC_PER_MSEC)
+#define SY7808_SUB_MULT			3U
+#define SY7808_GAMMA_Q16		(1ULL << 16)
 
 struct sy7808 {
 	struct device *dev;
@@ -105,9 +107,12 @@ struct sy7808 {
 	u32 ramp_ms;
 	u64 ramp_start_ns;
 	u64 ramp_duration_ns;
-	u8 cur_brightness;
-	u8 ramp_start;
-	u8 ramp_target;
+	u16 cur_sub;
+	u16 ramp_start_sub;
+	u16 ramp_target_sub;
+	u8 cur_sink[3];
+	u8 cur_en01;
+	u8 cur_en05;
 	bool ramp_active;
 	bool strobe_active;
 };
@@ -149,59 +154,133 @@ static int sy7808_chip_init(struct sy7808 *chip)
 	return 0;
 }
 
-static int sy7808_apply_torch_locked(struct sy7808 *chip, u8 brightness)
+static void sy7808_reset_torch_cache_locked(struct sy7808 *chip)
 {
-	/* code = clamp(level, 1..60) - 1, brightness 0 = off */
-	u8 code = brightness ?
-		  clamp_t(unsigned int, brightness, 1U, SY7808_TORCH_STEPS_MAX) - 1 : 0;
-	int ret;
+	chip->cur_sub = 0;
+	chip->cur_sink[0] = 0xff;
+	chip->cur_sink[1] = 0xff;
+	chip->cur_sink[2] = 0xff;
+	chip->cur_en01 = 0xff;
+	chip->cur_en05 = 0xff;
+}
 
-	if (brightness) {
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_LED1, code);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_LED2, code);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_JOINT, code);
-		if (ret)
-			return ret;
+/*
+ * Apply a 3x sub-step torch level (0 .. 3 * max_brightness).
+ * Distributing increments across the three independent sinks (L1, L2, L3)
+ * triples effective brightness resolution during ramps without PWM; steady
+ * states (multiples of 3) always leave all three sinks equal.
+ */
+static int sy7808_apply_sub_locked(struct sy7808 *chip, u16 sub)
+{
+	static const u8 cur_regs[3] = {
+		SY7808_REG_TORCH_I_LED1,
+		SY7808_REG_TORCH_I_LED2,
+		SY7808_REG_TORCH_I_JOINT,
+	};
+	u16 base = sub / SY7808_SUB_MULT;
+	u16 rem = sub % SY7808_SUB_MULT;
+	u8 lvl[3], code[3];
+	u8 en01, en05;
+	int i, ret;
 
-		if (!chip->cur_brightness) {
-			ret = regmap_update_bits(chip->regmap, SY7808_REG_ENABLE,
-						 SY7808_MODE_MASK | SY7808_CH_MASK,
-						 SY7808_MODE_TORCH | SY7808_CH_ALL);
+	lvl[0] = clamp_t(unsigned int, base + (rem >= 1 ? 1U : 0U), 0U, SY7808_TORCH_STEPS_MAX);
+	lvl[1] = clamp_t(unsigned int, base + (rem >= 2 ? 1U : 0U), 0U, SY7808_TORCH_STEPS_MAX);
+	lvl[2] = clamp_t(unsigned int, base, 0U, SY7808_TORCH_STEPS_MAX);
+
+	for (i = 0; i < 3; i++)
+		code[i] = lvl[i] ? lvl[i] - 1 : 0;
+
+	/* Program current registers for active channels before enabling. */
+	for (i = 0; i < 3; i++) {
+		if (lvl[i] && lvl[i] != chip->cur_sink[i]) {
+			ret = regmap_write(chip->regmap, cur_regs[i], code[i]);
 			if (ret)
 				return ret;
 		}
-		/* stock enable() channels&4 form (live 6/6 verdict):
-		 * third sink = 0x05 bit7 + torch code in 0x05[6:0] */
-		ret = regmap_write(chip->regmap, SY7808_REG_STROBE,
-				   SY7808_LED3_EN | code);
-		if (ret)
-			return ret;
-	} else {
-		ret = regmap_update_bits(chip->regmap, SY7808_REG_ENABLE,
-					 SY7808_MODE_MASK | SY7808_CH_MASK, 0);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_STROBE, 0);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_LED1, 0);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_LED2, 0);
-		if (ret)
-			return ret;
-		ret = regmap_write(chip->regmap, SY7808_REG_TORCH_I_JOINT, 0);
-		if (ret)
-			return ret;
 	}
 
-	chip->cur_brightness = brightness;
-	dev_dbg(chip->dev, "torch: brightness=%u code=%u\n", brightness, code);
+	en01 = ((lvl[0] || lvl[1] || lvl[2]) ? SY7808_MODE_TORCH : 0) |
+	       (lvl[0] ? BIT(0) : 0) | (lvl[1] ? BIT(1) : 0);
+	/* stock enable() channels&4 form (live 6/6 verdict):
+	 * third sink = 0x05 bit7 + torch code in 0x05[6:0] */
+	en05 = lvl[2] ? (SY7808_LED3_EN | code[2]) : 0;
+
+	if (en01 != chip->cur_en01) {
+		ret = regmap_update_bits(chip->regmap, SY7808_REG_ENABLE,
+					 SY7808_MODE_MASK | SY7808_CH_MASK, en01);
+		if (ret)
+			return ret;
+		chip->cur_en01 = en01;
+	}
+
+	if (en05 != chip->cur_en05) {
+		ret = regmap_write(chip->regmap, SY7808_REG_STROBE, en05);
+		if (ret)
+			return ret;
+		chip->cur_en05 = en05;
+	}
+
+	/* Clear current registers for channels that just turned off. */
+	for (i = 0; i < 3; i++) {
+		if (!lvl[i] && chip->cur_sink[i]) {
+			ret = regmap_write(chip->regmap, cur_regs[i], 0);
+			if (ret)
+				return ret;
+		}
+		chip->cur_sink[i] = lvl[i];
+	}
+
+	chip->cur_sub = sub;
+	dev_dbg(chip->dev, "torch: sub=%u sinks=[%u,%u,%u]\n",
+		sub, lvl[0], lvl[1], lvl[2]);
 	return 0;
+}
+
+/* Symmetric quadratic gamma curve (u^2): slow in the dark end, faster at high levels. */
+static u64 sy7808_gamma_step_time_ns(u64 duration_ns, unsigned int step_idx,
+				     unsigned int total_steps, bool rising)
+{
+	u64 ratio_q32, u_q16;
+
+	if (step_idx >= total_steps)
+		return duration_ns;
+
+	if (rising) {
+		ratio_q32 = div64_u64((u64)step_idx << 32, total_steps);
+		u_q16 = int_sqrt64(ratio_q32);
+	} else {
+		unsigned int rem = total_steps - step_idx;
+
+		ratio_q32 = div64_u64((u64)rem << 32, total_steps);
+		u_q16 = SY7808_GAMMA_Q16 - int_sqrt64(ratio_q32);
+	}
+
+	return (duration_ns * u_q16) >> 16;
+}
+
+static unsigned int sy7808_gamma_done_steps(u64 elapsed_ns, u64 duration_ns,
+					    unsigned int total_steps, bool rising)
+{
+	u64 u_q16, frac_q32;
+
+	if (elapsed_ns >= duration_ns)
+		return total_steps;
+
+	u_q16 = div64_u64(elapsed_ns * SY7808_GAMMA_Q16, duration_ns);
+	if (u_q16 > SY7808_GAMMA_Q16)
+		u_q16 = SY7808_GAMMA_Q16;
+
+	if (rising) {
+		frac_q32 = u_q16 * u_q16;
+		return (unsigned int)((frac_q32 * total_steps + (1ULL << 31)) >> 32);
+	} else {
+		u64 inv_q16 = SY7808_GAMMA_Q16 - u_q16;
+		unsigned int rem;
+
+		frac_q32 = inv_q16 * inv_q16;
+		rem = (unsigned int)((frac_q32 * total_steps + (1ULL << 31)) >> 32);
+		return total_steps - rem;
+	}
 }
 
 static enum hrtimer_restart sy7808_ramp_timer_fn(struct hrtimer *timer)
@@ -215,9 +294,10 @@ static enum hrtimer_restart sy7808_ramp_timer_fn(struct hrtimer *timer)
 static void sy7808_ramp_work_fn(struct work_struct *work)
 {
 	struct sy7808 *chip = container_of(work, struct sy7808, ramp_work);
-	unsigned int total_steps, intervals, cur_done, done_steps;
+	unsigned int total_steps, cur_done, done_steps;
 	u64 elapsed, next_step_ns, delay_ns;
-	u8 next;
+	bool rising;
+	u16 next;
 	int ret;
 
 	mutex_lock(&chip->mutex);
@@ -225,47 +305,42 @@ static void sy7808_ramp_work_fn(struct work_struct *work)
 	if (!chip->ramp_active || chip->strobe_active)
 		goto unlock;
 
-	total_steps = abs((int)chip->ramp_target - (int)chip->ramp_start);
-	if (total_steps < 2 || chip->cur_brightness == chip->ramp_target) {
+	if (chip->cur_sub == chip->ramp_target_sub) {
 		chip->ramp_active = false;
 		goto unlock;
 	}
 
-	intervals = total_steps - 1;
-	cur_done = abs((int)chip->cur_brightness - (int)chip->ramp_start);
+	rising = chip->ramp_target_sub > chip->ramp_start_sub;
+	total_steps = abs((int)chip->ramp_target_sub - (int)chip->ramp_start_sub);
+	cur_done = abs((int)chip->cur_sub - (int)chip->ramp_start_sub);
 	elapsed = ktime_get_ns() - chip->ramp_start_ns;
 
-	if (elapsed >= chip->ramp_duration_ns) {
+	done_steps = sy7808_gamma_done_steps(elapsed, chip->ramp_duration_ns,
+					     total_steps, rising);
+	if (done_steps <= cur_done)
+		done_steps = cur_done + 1;
+	if (done_steps > total_steps)
 		done_steps = total_steps;
-	} else {
-		done_steps = 1U + (unsigned int)div64_u64(elapsed * intervals,
-							  chip->ramp_duration_ns);
-		if (done_steps <= cur_done)
-			done_steps = cur_done + 1;
-		if (done_steps > total_steps)
-			done_steps = total_steps;
-	}
 
-	if (chip->ramp_target > chip->ramp_start)
-		next = chip->ramp_start + done_steps;
-	else
-		next = chip->ramp_start - done_steps;
+	next = rising ? (chip->ramp_start_sub + done_steps) :
+			(chip->ramp_start_sub - done_steps);
 
-	ret = sy7808_apply_torch_locked(chip, next);
+	ret = sy7808_apply_sub_locked(chip, next);
 	if (ret) {
-		dev_err(chip->dev, "ramp step to %u failed: %d\n", next, ret);
+		dev_err(chip->dev, "ramp step to sub=%u failed: %d\n", next, ret);
 		chip->ramp_active = false;
 		goto unlock;
 	}
 
-	if (chip->cur_brightness == chip->ramp_target) {
+	if (chip->cur_sub == chip->ramp_target_sub) {
 		chip->ramp_active = false;
 		goto unlock;
 	}
 
-	/* Schedule exact next step based on wall clock; zero timer when idle. */
+	/* Schedule exact next gamma step based on wall clock; zero timer when idle. */
 	elapsed = ktime_get_ns() - chip->ramp_start_ns;
-	next_step_ns = div64_u64((u64)done_steps * chip->ramp_duration_ns, intervals);
+	next_step_ns = sy7808_gamma_step_time_ns(chip->ramp_duration_ns,
+						 done_steps + 1, total_steps, rising);
 	if (next_step_ns > elapsed)
 		delay_ns = max_t(u64, next_step_ns - elapsed, SY7808_RAMP_MIN_STEP_NS);
 	else
@@ -283,7 +358,8 @@ static int sy7808_torch_brightness_set(struct led_classdev *lcdev,
 	struct led_classdev_flash *fled = lcdev_to_flcdev(lcdev);
 	struct sy7808 *chip = flcdev_to_sy7808(fled);
 	unsigned int total_steps;
-	u8 first;
+	u16 target_sub, first_sub;
+	bool rising;
 	u64 delay_ns;
 	int ret;
 
@@ -303,25 +379,28 @@ static int sy7808_torch_brightness_set(struct led_classdev *lcdev,
 	chip->ramp_active = false;
 	hrtimer_cancel(&chip->ramp_timer);
 
-	total_steps = abs((int)brightness - (int)chip->cur_brightness);
+	target_sub = brightness * SY7808_SUB_MULT;
+	total_steps = abs((int)target_sub - (int)chip->cur_sub);
 	if (!chip->ramp_ms || total_steps < 2) {
-		ret = sy7808_apply_torch_locked(chip, brightness);
+		ret = sy7808_apply_sub_locked(chip, target_sub);
 		goto unlock;
 	}
 
-	chip->ramp_start = chip->cur_brightness;
-	chip->ramp_target = brightness;
+	rising = target_sub > chip->cur_sub;
+	chip->ramp_start_sub = chip->cur_sub;
+	chip->ramp_target_sub = target_sub;
 	chip->ramp_start_ns = ktime_get_ns();
 	chip->ramp_duration_ns = (u64)chip->ramp_ms * NSEC_PER_MSEC;
 
-	first = (brightness > chip->ramp_start) ?
-		chip->ramp_start + 1 : chip->ramp_start - 1;
-	ret = sy7808_apply_torch_locked(chip, first);
+	first_sub = rising ? (chip->ramp_start_sub + 1) : (chip->ramp_start_sub - 1);
+	ret = sy7808_apply_sub_locked(chip, first_sub);
 	if (ret)
 		goto unlock;
 
 	chip->ramp_active = true;
-	delay_ns = max_t(u64, div64_u64(chip->ramp_duration_ns, total_steps - 1),
+	delay_ns = max_t(u64,
+			 sy7808_gamma_step_time_ns(chip->ramp_duration_ns, 2,
+						   total_steps, rising),
 			 SY7808_RAMP_MIN_STEP_NS);
 	hrtimer_start(&chip->ramp_timer, ns_to_ktime(delay_ns), HRTIMER_MODE_REL);
 
@@ -344,13 +423,15 @@ static int sy7808_flash_brightness_set(struct led_classdev_flash *fled, u32 brig
 	ret = regmap_write(chip->regmap, SY7808_REG_FLASH_I_LED1, code);
 	if (!ret)
 		ret = regmap_write(chip->regmap, SY7808_REG_FLASH_I_LED2, code);
-	if (!ret)
+	if (!ret) {
 		/* stock set_duty flash branch: 0x05[6:0] = LED3 flash current,
 		 * torch-granularity 60-step code (bit7 armed later in strobe_set) */
 		ret = regmap_update_bits(chip->regmap, SY7808_REG_STROBE,
 					 SY7808_FLASH_I_LED3_MASK,
 					 clamp(level_ua / SY7808_TORCH_STEP_UA,
 					       1U, SY7808_TORCH_STEPS_MAX) - 1);
+		chip->cur_en05 = 0xff;
+	}
 	mutex_unlock(&chip->mutex);
 
 	return ret;
@@ -369,6 +450,7 @@ static void sy7808_strobe_off_work(struct work_struct *w)
 		ret = regmap_update_bits(chip->regmap, SY7808_REG_STROBE,
 					 SY7808_LED3_EN, 0);
 	chip->strobe_active = false;
+	sy7808_reset_torch_cache_locked(chip);
 	mutex_unlock(&chip->mutex);
 
 	if (ret)
@@ -385,7 +467,7 @@ static int sy7808_strobe_set(struct led_classdev_flash *fled, bool state)
 	if (state) {
 		chip->ramp_active = false;
 		hrtimer_cancel(&chip->ramp_timer);
-		chip->cur_brightness = 0;
+		sy7808_reset_torch_cache_locked(chip);
 
 		/* stock enable order: third-sink arm (0x05 bit7) first, then
 		 * flash mode + channels in 01 (flash auto-clears without bit7) */
@@ -410,6 +492,7 @@ static int sy7808_strobe_set(struct led_classdev_flash *fled, bool state)
 			ret = regmap_update_bits(chip->regmap, SY7808_REG_STROBE,
 						 SY7808_LED3_EN, 0);
 		chip->strobe_active = false;
+		sy7808_reset_torch_cache_locked(chip);
 	}
 
 unlock:
@@ -499,7 +582,7 @@ static ssize_t ramp_ms_store(struct device *dev,
 		chip->ramp_active = false;
 		hrtimer_cancel(&chip->ramp_timer);
 		if (!chip->strobe_active)
-			sy7808_apply_torch_locked(chip, chip->ramp_target);
+			sy7808_apply_sub_locked(chip, chip->ramp_target_sub);
 	}
 	mutex_unlock(&chip->mutex);
 
