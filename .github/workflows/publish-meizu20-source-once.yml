@@ -1,0 +1,33 @@
+name: Publish Meizu 20 Linux 7.3.11 source
+on:
+  push:
+    branches: [codex/publish-meizu20-7.3.11-source]
+
+permissions:
+  contents: write
+
+jobs:
+  source:
+    if: github.repository == 'RiverKawa271828/linux-mobile-ports'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KERNEL_REV: 2aa7f3a99817c2ecb6fd62146479257dded5ebe9
+      ARCHIVE: linux-meizu-meizu20-fork-v7.3.11.tar.gz
+      TAG: v7.3.11-r192
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.KERNEL_REV }}
+          persist-credentials: false
+      - name: Publish the pinned source archive
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$KERNEL_REV"
+          git -c tar.umask=0002 archive --format=tar --prefix=linux-meizu-meizu20-fork-v7.3.11/ HEAD |
+            gzip -n > "$ARCHIVE"
+          sha512sum "$ARCHIVE" | tee "$ARCHIVE.sha512"
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha512" --target "$KERNEL_REV" --prerelease \
+            --title "Meizu 20 kernel source 7.3.11-r192" \
+            --notes "Source archive for the Marathon Shell Meizu 20 kernel package based on Linux v7.3.11. Kernel source commit: $KERNEL_REV."
