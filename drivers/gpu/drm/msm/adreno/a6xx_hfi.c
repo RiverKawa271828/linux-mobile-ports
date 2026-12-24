@@ -942,7 +942,7 @@ static int a6xx_hfi_enable_iff_pclx(struct a6xx_gmu *gmu, const struct a6xx_limi
 	if (!limits)
 		return 0;
 
-	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_IFF_PCLX, 1, 0);
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_IFF_PCLX, 1, 0, NULL, 0);
 	if (ret) {
 		DRM_DEV_ERROR(gmu->dev, "Unable to enable IFF PCLX (%d)\n", ret);
 		return ret;
@@ -981,7 +981,7 @@ static int a6xx_hfi_enable_clx(struct a6xx_gmu *gmu)
 	if (!info->clx_tbl)
 		return 0;
 
-	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_CLX, 1, 0);
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_CLX, 1, 0, NULL, 0);
 	if (ret) {
 		DRM_DEV_ERROR(gmu->dev, "Unable to enable CLX (%d)\n", ret);
 		return ret;
@@ -1012,7 +1012,7 @@ static int a6xx_hfi_send_thinmem_config(struct a6xx_gmu *gmu)
 	/* Bits [7:4] contain the thinmem_cfg data. */
 	data = FIELD_PREP(GENMASK(7, 4), info->thinmem_config);
 
-	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_THINMEM_CFG, 1, data);
+	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_THINMEM_CFG, 1, data, NULL, 0);
 	if (ret)
 		DRM_DEV_ERROR(gmu->dev, "Unable to send THINMEM_CFG (%d)\n", ret);
 
