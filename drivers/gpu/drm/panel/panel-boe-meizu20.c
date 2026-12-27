@@ -1025,9 +1025,6 @@ static int boe_meizu20_prepare(struct drm_panel *panel)
 	struct boe_meizu20 *ctx = to_boe_meizu20(panel);
 	int ret;
 
-	if (READ_ONCE(ctx->recovery_in_progress))
-		return 0;
-
 	/*
 	 * bloff/d28: the previous unprepare() left the rails up and the
 	 * panel awake (never slept), so the DDIC session state is intact.
@@ -1199,8 +1196,7 @@ static int boe_meizu20_enable(struct drm_panel *panel)
 
 	ret = boe_meizu20_enable_once(ctx);
 
-	/* E5: the recovery path proves a second pass over the live panel
-	 * is safe; test whether the sequence simply needs to run twice. */
+	/* E5: test a second command pass without a power cycle. */
 	if (!ret && READ_ONCE(ctx->wake_e5)) {
 		msleep(60);
 		ret = boe_meizu20_enable_once(ctx);
@@ -1224,11 +1220,9 @@ static int boe_meizu20_enable(struct drm_panel *panel)
 		schedule_delayed_work(&ctx->snap_work, msecs_to_jiffies(20000));
 	}
 
-	/* Cold-enable sanity check.  The first pass after a panel reset is
-	 * never answered by the DDIC (-ENODATA); the recovery cycle and its
-	 * second full pass are what actually establishes the working session
-	 * (old-chain r6/r7 evidence).  It must therefore run on every real
-	 * DPMS enable; only the debugfs diag cycle suppresses it. */
+	/* A failed first enable gets one full modeset, including the
+	 * normal panel power cycle. Never recurse on a failed retry.
+	 */
 	if (READ_ONCE(ctx->diag_cycle))
 		return 0;
 
@@ -1239,6 +1233,10 @@ static int boe_meizu20_enable(struct drm_panel *panel)
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &power_mode);
 	ctx->dsi->mode_flags = mode_flags;
+	if (READ_ONCE(ctx->recovery_in_progress))
+		dev_info(dev, "panel power mode after recovery: ret=%d mode=0x%02x\n",
+			 ret, power_mode);
+
 	if (!ctx->recovery_scheduled &&
 	    (ret < 0 ||
 	     (power_mode & (MIPI_DSI_DCS_POWER_MODE_DISPLAY |
@@ -1264,21 +1262,13 @@ static int boe_meizu20_unprepare(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	int ret;
 
-	if (READ_ONCE(ctx->recovery_in_progress))
-		return 0;
-
 	/*
-	 * bloff/d28: screen-off WITHOUT the sleep transition.  The r22b/c/d
-	 * device rounds proved the poison event is the DDIC's own sleep
-	 * cycle: every wake flavour (full replay, minimal 0x11/0x29, double
-	 * pass, all-LP, with/without reset/rails) shows the fixed mosaic,
-	 * while cold boot and the boot-time recovery are clean, and the
-	 * 373-register good/bad sweep is byte-identical - the damage happens
-	 * inside the DDIC's sleep-out self-reinit (demura/OTP class), beyond
-	 * any DCS reach.  On AMOLED 0x51=0 is black frames: visually off at
-	 * near-zero power, and the compensation state is never reloaded.
+	 * A failed cold enable can leave persistent corruption even after
+	 * replaying the ON table. Use the normal power-off and reset path
+	 * during recovery, including when a diagnostic shortcut is set.
 	 */
-	if (READ_ONCE(ctx->wake_bloff) || READ_ONCE(ctx->wake_d28)) {
+	if (!READ_ONCE(ctx->recovery_in_progress) &&
+	    (READ_ONCE(ctx->wake_bloff) || READ_ONCE(ctx->wake_d28))) {
 		if (READ_ONCE(ctx->wake_d28)) {
 			ret = mipi_dsi_dcs_set_display_off(ctx->dsi);
 			if (ret < 0)
