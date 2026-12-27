@@ -10,6 +10,7 @@
 #include <sound/pcm_params.h>
 #include <dt-bindings/soc/qcom,gpr.h>
 #include "q6apm.h"
+#include "q6dsp-errno.h"
 #include "audioreach.h"
 
 /* SubGraph Config */
@@ -590,6 +591,15 @@ void *audioreach_alloc_graph_pkt(struct q6apm *apm,
 }
 EXPORT_SYMBOL_GPL(audioreach_alloc_graph_pkt);
 
+static bool audioreach_response_ready(struct gpr_ibasic_rsp_result_t *result,
+				      u32 cmd, u32 rsp)
+{
+	/* Pair with the SPF callback publishing the state or error. */
+	u32 opcode = smp_load_acquire(&result->opcode);
+
+	return opcode == cmd || opcode == rsp;
+}
+
 int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev,
 			     struct gpr_ibasic_rsp_result_t *result, struct mutex *cmd_lock,
 			     gpr_port_t *port, wait_queue_head_t *cmd_wait,
@@ -619,14 +629,19 @@ int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev,
 	}
 
 	if (rsp_opcode)
-		rc = wait_event_timeout(*cmd_wait, (result->opcode == hdr->opcode) ||
-					(result->opcode == rsp_opcode),	5 * HZ);
+		rc = wait_event_timeout(*cmd_wait,
+					audioreach_response_ready(result, hdr->opcode, rsp_opcode),
+					5 * HZ);
 	else
 		rc = wait_event_timeout(*cmd_wait, (result->opcode == hdr->opcode), 5 * HZ);
 
 	if (!rc) {
 		dev_err(dev, "CMD timeout for [%x] opcode\n", hdr->opcode);
 		rc = -ETIMEDOUT;
+	} else if (hdr->opcode == APM_CMD_GET_SPF_STATE &&
+		   (result->status == ADSP_EFAILED || result->status == ADSP_ENOTREADY)) {
+		dev_dbg(dev, "SPF query rejected: status=%u\n", result->status);
+		rc = -EREMOTEIO;
 	} else if (result->status > 0) {
 		dev_err(dev, "DSP returned error[%x] %x\n", hdr->opcode, result->status);
 		rc = -EINVAL;

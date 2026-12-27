@@ -142,16 +142,34 @@ static void q6apm_put_audioreach_graph(struct kref *ref)
 }
 
 
+#define APM_SPF_RETRIES 3
+#define APM_SPF_RETRY_MS 100
+
 static int q6apm_get_apm_state(struct q6apm *apm)
 {
 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(0,
 								APM_CMD_GET_SPF_STATE, 0);
-	int ret;
+	int ret, retries = 0;
 
 	if (IS_ERR(pkt))
 		return PTR_ERR(pkt);
 
-	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
+	/* The service can appear before SPF accepts state queries. */
+	for (;;) {
+		ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
+		if (ret != -EREMOTEIO)
+			break;
+		if (retries == APM_SPF_RETRIES) {
+			dev_err(apm->dev, "SPF query failed after %d retries\n", retries);
+			return ret;
+		}
+		retries++;
+		msleep(APM_SPF_RETRY_MS);
+	}
+
+	if (retries && !ret)
+		dev_info(apm->dev, "SPF query completed after %d retries\n", retries);
+
 	/* apm->state persists across queries: falling through on failure would
 	 * report a stale state (r39 also stops a negative PTR_ERR leaking into
 	 * bool callers via q6apm_is_adsp_ready()). */
@@ -970,14 +988,23 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 	case APM_CMD_RSP_GET_SPF_STATE:
 		dev_info(dev, "SPF state response arrived: state=%u\n",
 			 result->opcode);
-		apm->result.opcode = hdr->opcode;
-		apm->result.status = 0;
-		/* First word of result it state */
 		apm->state = result->opcode;
+		apm->result.status = 0;
+		/* Publish state and status before completing the wait. */
+		smp_store_release(&apm->result.opcode, hdr->opcode);
 		wake_up(&apm->wait);
 		break;
 	case GPR_BASIC_RSP_RESULT:
 		switch (result->opcode) {
+		case APM_CMD_GET_SPF_STATE:
+			/* A successful ACK carries no state. Wait for the payload. */
+			if (!result->status)
+				break;
+			apm->result.status = result->status;
+			/* Publish the failure before completing the wait. */
+			smp_store_release(&apm->result.opcode, result->opcode);
+			wake_up(&apm->wait);
+			break;
 		case APM_CMD_SHARED_MEM_MAP_REGIONS:
 		case APM_CMD_GRAPH_START:
 		case APM_CMD_GRAPH_OPEN:
@@ -1014,8 +1041,6 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 			wake_up(&apm->wait);
 			break;
 		default:
-			/* Responses for unlisted commands (a GET_SPF_STATE
-			 * EFAILED among them) do NOT wake the waiter here. */
 			dev_err(dev, "unhandled basic rsp: cmd=0x%08x status=%u\n",
 				result->opcode, result->status);
 			break;
