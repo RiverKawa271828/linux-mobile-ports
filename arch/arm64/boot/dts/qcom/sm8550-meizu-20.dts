@@ -1310,10 +1310,7 @@
 	};
 };
 
-/* 【A：entry9 qcom,i2c-touch-active="goodix,gt9916" + goodix-berlin@5d：
- * reset 0x18=24 / irq 0x19=25 EDGE falling、1080x2400 全同。
- * avdd：stock = humu L9B ~2.96V vs 我方 l14b 3.2V（触控在用，低先验对账项
- * 台账在案）；vddio = l12b（RT L12B 1800 自洽）】 */
+/* M2381 MP uses L9B for the GT9916 analog supply. */
 &i2c4 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -1329,7 +1326,7 @@
 		interrupts = <25 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
 
-		avdd-supply = <&vreg_l14b_3p2>;
+		avdd-supply = <&vreg_l9b_2p9>;
 		vddio-supply = <&vreg_l12b_1p8>;
 
 		touchscreen-size-x = <1080>;
