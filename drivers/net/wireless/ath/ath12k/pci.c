@@ -7,7 +7,9 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/msi.h>
+#include <linux/of.h>
 #include <linux/pci.h>
+#include <linux/suspend.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
 
@@ -1792,8 +1794,22 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 	int ret;
 
 	ret = ath12k_core_suspend_late(ab);
-	if (ret)
+	if (ret) {
 		ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
+		return ret;
+	}
+
+	/*
+	 * Meizu 20 can lose the WCN7850 during link retraining after
+	 * s2idle. With WoW active, MHI is already in M3 and resume needs
+	 * the running firmware. Save state here so PCI PM leaves the
+	 * endpoint and its upstream bridge in D0 instead of entering L2.
+	 */
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    of_machine_is_compatible("meizu,meizu-20") &&
+	    device_may_wakeup(dev) &&
+	    test_bit(ATH12K_MHI_SUSPEND, &ath12k_pci_priv(ab)->mhi_state))
+		return pci_save_state(to_pci_dev(dev));
 
 	return ret;
 }
