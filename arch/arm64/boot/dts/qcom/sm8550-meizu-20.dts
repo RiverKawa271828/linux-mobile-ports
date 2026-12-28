@@ -325,7 +325,8 @@
 		ramoops@a8000000 {
 			compatible = "ramoops";
 			reg = <0 0xa8000000 0 0x200000>;
-			console-size = <0x7d800>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
 		};
 
 		/* 【A：base chipinfo_region@81cf4000 0x1000 no-map；主线缺此项】 */
